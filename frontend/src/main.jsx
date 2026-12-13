@@ -140,6 +140,7 @@ function Layout() {
     try { return localStorage.getItem('iup_sidebar_collapsed') === '1'; } catch { return false; }
   });
   const notifRef = useRef(null);
+  const lastNotifIdRef = useRef(0);
 
   const toggleSidebar = () => {
     if (window.innerWidth <= 1024) {
@@ -167,11 +168,23 @@ function Layout() {
   useEffect(() => {
     const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => { });
     const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => { });
-    const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then(setNotifs).catch(() => { });
+    const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then((res) => {
+      const topId = res?.items?.[0]?.id || 0;
+      if (lastNotifIdRef.current > 0 && topId > lastNotifIdRef.current) {
+        window.dispatchEvent(new Event('postura:inventario-changed'));
+      }
+      if (topId > lastNotifIdRef.current) lastNotifIdRef.current = topId;
+      setNotifs(res);
+    }).catch(() => { });
     loadFallas(true);
     loadRevs(true);
     loadNotifs(true);
-    const t = setInterval(() => { loadFallas(true); loadRevs(true); loadNotifs(true); }, 45000);
+    const t = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadFallas(true);
+      loadRevs(true);
+      loadNotifs(true);
+    }, 15000);
     const onRev = () => { loadRevs(false); loadNotifs(false); };
     const onFal = () => loadFallas(false);
     window.addEventListener('postura:fallas-changed', onFal);

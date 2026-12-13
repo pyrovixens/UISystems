@@ -381,14 +381,28 @@ function InventarioBoard({ ambito, title, defaults }) {
     api(`/campos/${ambito}`).then(setCampos).catch(() => {});
   }, [ambito]);
 
-  const loadRows = useCallback(() => {
+  const loadRows = useCallback((silent = false) => {
     const params = JSON.parse(fvKey);
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
-    api(`/${ambito}${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+    api(`/${ambito}${qs ? '?' + qs : ''}`, { silent }).then((r) => { setRows(r); setErr(''); }).catch((e) => { if (!silent) setErr(e.message); });
   }, [ambito, fvKey]);
 
   useEffect(() => { loadCampos(); }, [loadCampos]);
-  useEffect(() => { loadRows(); }, [loadRows]);
+  useEffect(() => {
+    loadRows(false);
+    const onRefresh = () => loadRows(true);
+    const onVis = () => { if (document.visibilityState === 'visible') loadRows(true); };
+    const t = setInterval(() => { if (document.visibilityState === 'visible') loadRows(true); }, 15000);
+    window.addEventListener('postura:inventario-changed', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('postura:inventario-changed', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [loadRows]);
 
   const labelOf = useCallback((clave, fallback) => campos.find((c) => c.clave === clave)?.etiqueta || fallback, [campos]);
   const visibleCampos = useMemo(() => campos.filter((c) => c.visible), [campos]);

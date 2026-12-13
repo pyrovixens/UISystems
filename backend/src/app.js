@@ -89,6 +89,72 @@ const notificarSupervisores = async ({ revision_id = null, titulo, mensaje, esta
   }
   return count;
 };
+const notificarPostura = async ({
+  unidadIds = [],
+  cuartelIds = [],
+  revision_id = null,
+  titulo,
+  mensaje,
+  estado_nuevo = 'pendiente',
+  excludeUserId = null,
+  incluirSupervisores = false,
+}) => {
+  const uIds = [...new Set(unidadIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const cIds = [...new Set(cuartelIds.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (uIds.length) {
+    const ph = uIds.map(() => '?').join(',');
+    const uRows = await db.all(`SELECT DISTINCT cuartel_id FROM unidades WHERE id IN (${ph}) AND cuartel_id IS NOT NULL`, ...uIds);
+    for (const r of uRows) {
+      const cid = Number(r.cuartel_id);
+      if (cid && !cIds.includes(cid)) cIds.push(cid);
+    }
+  }
+  const destIds = new Set();
+  if (cIds.length) {
+    const ph = cIds.map(() => '?').join(',');
+    for (const r of await db.all(`SELECT id FROM usuarios WHERE activo = 1 AND cuartel_id IN (${ph})`, ...cIds)) {
+      destIds.add(Number(r.id));
+    }
+    for (const r of await db.all(
+      `SELECT DISTINCT u.id FROM usuarios u
+       JOIN dotaciones d ON d.personal_id = u.personal_id
+       LEFT JOIN unidades un ON un.id = d.unidad_id
+       WHERE u.activo = 1 AND COALESCE(d.cuartel_id, un.cuartel_id) IN (${ph})`,
+      ...cIds,
+    )) {
+      destIds.add(Number(r.id));
+    }
+  }
+  if (uIds.length) {
+    const ph = uIds.map(() => '?').join(',');
+    for (const r of await db.all(
+      `SELECT DISTINCT u.id FROM usuarios u
+       JOIN dotaciones d ON d.personal_id = u.personal_id
+       WHERE u.activo = 1 AND d.unidad_id IN (${ph})`,
+      ...uIds,
+    )) {
+      destIds.add(Number(r.id));
+    }
+  }
+  if (incluirSupervisores) {
+    for (const s of await db.all(`SELECT DISTINCT u.id FROM usuarios u
+      JOIN permisos p ON p.rol_id = u.rol_id
+      WHERE u.activo = 1 AND p.modulo = 'revisiones' AND p.modificar = 1`)) {
+      destIds.add(Number(s.id));
+    }
+  }
+  if (excludeUserId) destIds.delete(Number(excludeUserId));
+  const fecha = nowLocal();
+  let count = 0;
+  for (const uid of destIds) {
+    await db.run(
+      'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+      uid, revision_id, titulo, mensaje, null, estado_nuevo, fecha,
+    );
+    count++;
+  }
+  return count;
+};
 const parseExtrasRow = (row) => {
   if (!row || !('extras_json' in row)) return row;
   let extras = {};
@@ -178,6 +244,10 @@ export function createApp() {
   }));
 
   const api = express.Router();
+  api.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   api.use(authRequired);
   app.use('/api', api);
 
@@ -269,6 +339,17 @@ export function createApp() {
               fecha_vencimiento: inv.fecha_vencimiento, ubicacion: inv.ubicacion,
             },
           }, req.user);
+          if (inv.ubicacion) {
+            const autor = req.user.nombre || req.user.username;
+            await notificarPostura({
+              unidadIds: [inv.unidad_id],
+              revision_id,
+              titulo: `Cajonera asignada en ${inv.unidad}: ${inv.implemento}`,
+              mensaje: `${autor} asignó "${inv.implemento}" a "${inv.ubicacion}" en ${inv.unidad}.`,
+              estado_nuevo: 'en_revision',
+              excludeUserId: req.user.id,
+            });
+          }
         }
       }
       await audit(req.user, 'crear', name, newId, data);
@@ -327,6 +408,9 @@ export function createApp() {
           const uDes = await db.get('SELECT u.nombre, u.cuartel_id, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', after.unidad_id);
           const cambioUnidad = before.unidad_id !== after.unidad_id;
           const cambioCuartel = (uAnt?.cuartel_id ?? null) !== (uDes?.cuartel_id ?? null);
+          const ubAnt = (before.ubicacion || '').trim();
+          const ubDes = (after.ubicacion || '').trim();
+          const cambioUbicacion = ubAnt !== ubDes;
           const faltante = after.estado === 'faltante' || after.cantidad_actual < after.cantidad_esperada;
           const revId = await escalarRevision({
             tipo: cambioUnidad ? 'traslado_inventario' : (faltante ? 'faltante' : 'ajuste_inventario'),
@@ -336,10 +420,12 @@ export function createApp() {
             referencia_id: after.id,
             titulo: cambioUnidad
               ? `Traslado de ítem: ${after.implemento} (${before.unidad} → ${after.unidad})`
-              : `Ajuste inventario: ${after.implemento} (${before.cantidad_actual} → ${after.cantidad_actual})`,
+              : cambioUbicacion
+                ? `Cambio de cajonera: ${after.implemento} (${ubAnt || 'Sin asignar'} → ${ubDes || 'Sin asignar'})`
+                : `Ajuste inventario: ${after.implemento} (${before.cantidad_actual} → ${after.cantidad_actual})`,
             resumen: cambioUnidad
               ? `${before.unidad}${uAnt?.cuartel ? ` (${uAnt.cuartel})` : ''} → ${after.unidad}${uDes?.cuartel ? ` (${uDes.cuartel})` : ''}${after.ubicacion ? ` · Cajonera: ${after.ubicacion}` : ''}`
-              : `Unidad ${after.unidad} · Esperado: ${before.cantidad_esperada}→${after.cantidad_esperada} · Actual: ${before.cantidad_actual}→${after.cantidad_actual} · Estado: ${before.estado}→${after.estado}`,
+              : `Unidad ${after.unidad} · Cajonera: ${ubAnt || 'Sin asignar'}→${ubDes || 'Sin asignar'} · Actual: ${before.cantidad_actual}→${after.cantidad_actual} · Estado: ${before.estado}→${after.estado}`,
             detalle: cambioUnidad ? {
               cambio_unidad: true,
               cambio_cuartel: cambioCuartel,
@@ -356,13 +442,21 @@ export function createApp() {
               despues: { cantidad_esperada: after.cantidad_esperada, cantidad_actual: after.cantidad_actual, estado: after.estado, ubicacion: after.ubicacion },
             },
           }, req.user);
-          if (cambioUnidad || cambioCuartel) {
+          if (cambioUnidad || cambioCuartel || cambioUbicacion) {
             const autor = `${req.user.nombre || req.user.username} (${req.user.rol || 'Sin rol'})`;
-            await notificarSupervisores({
+            await notificarPostura({
+              unidadIds: [before.unidad_id, after.unidad_id],
+              cuartelIds: [uAnt?.cuartel_id, uDes?.cuartel_id],
               revision_id: revId,
-              titulo: `${cambioCuartel ? 'Traslado entre cuarteles' : 'Traslado entre unidades'}: ${after.implemento}`,
-              mensaje: `${autor} movió "${after.implemento}" desde ${before.unidad}${uAnt?.cuartel ? ` (${uAnt.cuartel})` : ''} hacia ${after.unidad}${uDes?.cuartel ? ` (${uDes.cuartel})` : ''}.`,
-              estado_nuevo: 'observado',
+              titulo: cambioUnidad
+                ? `${cambioCuartel ? 'Traslado entre cuarteles' : 'Traslado entre unidades'}: ${after.implemento}`
+                : `Cajonera actualizada en ${after.unidad}: ${after.implemento}`,
+              mensaje: cambioUnidad
+                ? `${autor} movió "${after.implemento}" desde ${before.unidad}${uAnt?.cuartel ? ` (${uAnt.cuartel})` : ''} hacia ${after.unidad}${uDes?.cuartel ? ` (${uDes.cuartel})` : ''}${ubDes ? ` · ${ubDes}` : ''}.`
+                : `${autor} ubicó "${after.implemento}" en "${ubDes || 'Sin asignar'}" (antes: ${ubAnt || 'Sin asignar'}) en ${after.unidad}.`,
+              estado_nuevo: cambioUnidad || cambioCuartel ? 'observado' : 'en_revision',
+              excludeUserId: req.user.id,
+              incluirSupervisores: cambioUnidad || cambioCuartel,
             });
           }
         }
@@ -434,6 +528,8 @@ export function createApp() {
 
     const out = await tx(async () => {
       const traslados = [];
+      const unidadesAfectadas = new Set();
+      const cuartelesAfectados = new Set();
       let cambioUnidad = false;
       let cambioCuartel = false;
 
@@ -445,6 +541,8 @@ export function createApp() {
           LEFT JOIN cuarteles c ON c.id = u.cuartel_id
           WHERE inv.id = ?`, id);
         if (!cur) continue;
+        unidadesAfectadas.add(cur.unidad_id);
+        if (cur.cuartel_id) cuartelesAfectados.add(cur.cuartel_id);
 
         if (tipoDestino === 'ubicacion') {
           await db.run('UPDATE inventario SET ubicacion = ? WHERE id = ?', ubicacionNueva, id);
@@ -504,16 +602,19 @@ export function createApp() {
         },
       }, req.user);
 
-      let notificados = 0;
-      if (cambioUnidad || cambioCuartel) {
-        const autor = `${req.user.nombre || req.user.username} (${req.user.rol || 'Sin rol'})`;
-        notificados = await notificarSupervisores({
-          revision_id,
-          titulo,
-          mensaje: `${autor} trasladó ${traslados.length} ítem(s) hacia ${destinoLabel}.${motivo ? ` Motivo: ${motivo}` : ''}`,
-          estado_nuevo: 'observado',
-        });
-      }
+      if (uDest?.id) unidadesAfectadas.add(uDest.id);
+      if (uDest?.cuartel_id) cuartelesAfectados.add(uDest.cuartel_id);
+      const autor = `${req.user.nombre || req.user.username} (${req.user.rol || 'Sin rol'})`;
+      const notificados = await notificarPostura({
+        unidadIds: [...unidadesAfectadas],
+        cuartelIds: [...cuartelesAfectados],
+        revision_id,
+        titulo,
+        mensaje: `${autor} movió ${traslados.length} ítem(s) hacia ${destinoLabel}.${motivo ? ` Motivo: ${motivo}` : ''}`,
+        estado_nuevo: cambioUnidad || cambioCuartel ? 'observado' : 'en_revision',
+        excludeUserId: req.user.id,
+        incluirSupervisores: cambioUnidad || cambioCuartel,
+      });
 
       return { ok: true, movidos: traslados.length, cambio_unidad: cambioUnidad, cambio_cuartel: cambioCuartel, notificados, revision_id };
     });
@@ -876,6 +977,19 @@ export function createApp() {
           fallas_generadas: fallasInfo,
         },
       }, req.user);
+      if (cambiosUbicacion.length) {
+        const autor = req.user.nombre || req.user.username;
+        const resumenUb = cambiosUbicacion.slice(0, 4).map((x) => `${x.implemento} → ${x.despues}`).join(', ')
+          + (cambiosUbicacion.length > 4 ? ` (+${cambiosUbicacion.length - 4} más)` : '');
+        await notificarPostura({
+          unidadIds: [unidad_id],
+          revision_id,
+          titulo: `Cajoneras actualizadas en ${uNom} (${cambiosUbicacion.length})`,
+          mensaje: `${autor} actualizó ubicación en ${uNom}: ${resumenUb}.`,
+          estado_nuevo: 'en_revision',
+          excludeUserId: req.user.id,
+        });
+      }
       return { id: chequeoId, resultado, fallas: fallasCreadas, cambios_ubicacion: cambiosUbicacion.length, revision_id };
     });
     await audit(req.user, 'crear', 'chequeos', result.id, { tipo, unidad_id, fallas: result.fallas.length, cambios_ubicacion: result.cambios_ubicacion, revision_id: result.revision_id });

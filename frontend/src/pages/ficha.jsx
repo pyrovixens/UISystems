@@ -19,11 +19,25 @@ export function UnidadFicha() {
   const [verChequeo, setVerChequeo] = useState(null);
   const [impExcel, setImpExcel] = useState(false);
 
-  const load = useCallback(() => {
-    api(`/unidades/${id}/ficha`).then((r) => { setData(r); setErr(''); }).catch((e) => setErr(e.message));
+  const load = useCallback((silent = false) => {
+    api(`/unidades/${id}/ficha`, { silent }).then((r) => { setData(r); setErr(''); }).catch((e) => { if (!silent) setErr(e.message); });
   }, [id]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load(false);
+    const onRefresh = () => load(true);
+    const onVis = () => { if (document.visibilityState === 'visible') load(true); };
+    const t = setInterval(() => { if (document.visibilityState === 'visible') load(true); }, 15000);
+    window.addEventListener('postura:inventario-changed', onRefresh);
+    window.addEventListener('focus', onRefresh);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('postura:inventario-changed', onRefresh);
+      window.removeEventListener('focus', onRefresh);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [load]);
   useEffect(() => {
     if (can('inventario', 'leer')) api('/campos/inventario').then(setCamposInv).catch(() => {});
   }, []); // eslint-disable-line

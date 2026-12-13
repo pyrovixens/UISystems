@@ -363,4 +363,40 @@ test('flujo completo', async (t) => {
   assert.equal(dotForLider.clave, 'Bravo 10');
   const dotListLider = (await call('/dotaciones', { token: c1Token })).data;
   assert.ok(dotListLider.every((x) => x.estado_faena === undefined));
+
+  // Al mover material o asignar cajonera, se refleja y notifica a todos los asignados a esa postura (y NO a otras posturas)
+  await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'brig_c1', password: 'Brig1234', nombre: 'Compañero C1', rol_id: rBrig.id, cuartel_id: c1.id },
+  });
+  await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'brig_c2', password: 'Brig1234', nombre: 'Compañero C2', rol_id: rBrig.id, cuartel_id: c2.id },
+  });
+  const brigC1Token = (await call('/auth/login', { method: 'POST', body: { username: 'brig_c1', password: 'Brig1234' } })).data.token;
+  const brigC2Token = (await call('/auth/login', { method: 'POST', body: { username: 'brig_c2', password: 'Brig1234' } })).data.token;
+
+  const invC1Item = c1Inv[0];
+  const updCaj = await call(`/inventario/${invC1Item.id}`, {
+    method: 'PUT', token: c1Token,
+    body: { ubicacion: 'Cajonera Cabina A' },
+  });
+  assert.equal(updCaj.status, 200);
+  // Compañero de la misma postura ve la nueva cajonera inmediatamente y recibe notificación
+  const invSeenByC1Peer = (await call(`/inventario/${invC1Item.id}`, { token: brigC1Token })).data;
+  assert.equal(invSeenByC1Peer.ubicacion, 'Cajonera Cabina A');
+  const notifsC1Peer = (await call('/notificaciones', { token: brigC1Token })).data;
+  assert.ok(notifsC1Peer.items.some((n) => n.titulo.includes('Cajonera actualizada') && n.mensaje.includes('Cajonera Cabina A')));
+  // Compañero de otra postura (C-02) NO recibe esa notificación
+  const notifsC2Peer = (await call('/notificaciones', { token: brigC2Token })).data;
+  assert.ok(!notifsC2Peer.items.some((n) => n.mensaje.includes('Cajonera Cabina A')));
+
+  // Traslado masivo de cajonera también notifica a la postura
+  const bulkUb = await call('/inventario/traslado', {
+    method: 'POST', token: c1Token,
+    body: { ids: [invC1Item.id], tipo_destino: 'ubicacion', ubicacion: 'Cajonera Derecha 2' },
+  });
+  assert.equal(bulkUb.status, 200);
+  assert.ok(bulkUb.data.notificados >= 1);
+  assert.equal((await call(`/inventario/${invC1Item.id}`, { token: brigC1Token })).data.ubicacion, 'Cajonera Derecha 2');
 });
