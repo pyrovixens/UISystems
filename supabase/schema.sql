@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS roles (
   nombre TEXT NOT NULL UNIQUE,
   descripcion TEXT,
   sistema INTEGER DEFAULT 0,
-  ramas_json TEXT
+  ramas_json TEXT,
+  acceso_global INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS permisos (
@@ -50,6 +51,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   nombre TEXT,
   rol_id BIGINT REFERENCES roles(id) ON DELETE SET NULL,
   personal_id BIGINT REFERENCES personal(id) ON DELETE SET NULL,
+  cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL,
   activo INTEGER DEFAULT 1,
   ultimo_acceso TEXT,
   intentos_fallidos INTEGER DEFAULT 0,
@@ -92,10 +94,13 @@ CREATE TABLE IF NOT EXISTS inventario (
 
 CREATE TABLE IF NOT EXISTS dotaciones (
   id BIGSERIAL PRIMARY KEY,
-  unidad_id BIGINT NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  unidad_id BIGINT REFERENCES unidades(id) ON DELETE SET NULL,
   personal_id BIGINT NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL,
+  clave TEXT,
   turno TEXT,
   funcion TEXT,
+  estado_faena TEXT DEFAULT 'En turno',
   fecha_inicio TEXT,
   fecha_fin TEXT
 );
@@ -237,12 +242,14 @@ CREATE TABLE IF NOT EXISTS sesiones (
 CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_personal ON usuarios(personal_id);
+CREATE INDEX IF NOT EXISTS idx_usuarios_cuartel ON usuarios(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_unidades_cuartel ON unidades(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_inventario_unidad ON inventario(unidad_id);
 CREATE INDEX IF NOT EXISTS idx_inventario_implemento ON inventario(implemento_id);
 CREATE INDEX IF NOT EXISTS idx_inventario_ubicacion ON inventario(ubicacion);
 CREATE INDEX IF NOT EXISTS idx_dotaciones_unidad ON dotaciones(unidad_id);
 CREATE INDEX IF NOT EXISTS idx_dotaciones_personal ON dotaciones(personal_id);
+CREATE INDEX IF NOT EXISTS idx_dotaciones_cuartel ON dotaciones(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_vestimenta_personal ON vestimenta(personal_id);
 CREATE INDEX IF NOT EXISTS idx_vestimenta_prenda ON vestimenta(prenda_id);
 CREATE INDEX IF NOT EXISTS idx_chequeos_unidad ON chequeos(unidad_id);

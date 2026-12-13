@@ -308,8 +308,14 @@ export function Roles() {
   const nuevo = () => setEdit({
     nombre: '',
     descripcion: '',
+    acceso_global: false,
+    _globalTouched: false,
     ramas: ramas.map((x) => x.id),
     permisos: Object.fromEntries(modulos.map((m) => [m, { leer: true }])),
+  });
+  const onChangeNombreRol = (val) => setEdit((e) => {
+    const autoGlobal = !e.id && !e._globalTouched && /\b(adc|supervisor|admin|administrador)\b/i.test(val);
+    return { ...e, nombre: val, ...(autoGlobal ? { acceso_global: true } : {}) };
   });
   const toggleRama = (ramaId) => setEdit((e) => {
     if (e.sistema && ramaId === 'administracion') return e;
@@ -378,13 +384,18 @@ export function Roles() {
         </div>
       )}
       <div className="table-wrap"><table className="responsive">
-        <thead><tr><th>Rol</th><th>Descripción</th><th>Usuarios</th><th>Ramas visibles</th><th>Módulos</th><th /></tr></thead>
+        <thead><tr><th>Rol</th><th>Descripción</th><th>Alcance</th><th>Usuarios</th><th>Ramas visibles</th><th>Módulos</th><th /></tr></thead>
         <tbody>{roles.map((r) => {
           const rList = Array.isArray(r.ramas) ? r.ramas : [];
           return (
             <tr key={r.id}>
               <td data-label="Rol"><b>{r.nombre}</b>{r.sistema ? <span className="badge" style={{ marginLeft: 6 }}>principal</span> : null}</td>
               <td data-label="Descripción">{r.descripcion || '-'}</td>
+              <td data-label="Alcance">
+                {r.acceso_global
+                  ? <span className="badge b-operativa">🌐 Todos los cuarteles</span>
+                  : <span className="badge">🏢 Cuartel asignado</span>}
+              </td>
               <td data-label="Usuarios">{r.usuarios}</td>
               <td data-label="Ramas">
                 <div className="summary-chips">
@@ -420,10 +431,21 @@ export function Roles() {
             {!readOnly && <button className="btn primary" onClick={save}>Guardar</button>}</>}>
           {err && <div className="error">{err}</div>}
           <div className="form-grid">
-            <div><label>Nombre del rol *</label><input disabled={readOnly} value={edit.nombre} onChange={(e) => setEdit({ ...edit, nombre: e.target.value })} placeholder="Ej: Jefe de Turno, Guardia, Supervisor…" /></div>
+            <div><label>Nombre del rol *</label><input disabled={readOnly} value={edit.nombre} onChange={(e) => onChangeNombreRol(e.target.value)} placeholder="Ej: ADC, Jefe de Turno, Supervisor…" /></div>
             <div><label>Descripción</label><input disabled={readOnly} value={edit.descripcion || ''} onChange={(e) => setEdit({ ...edit, descripcion: e.target.value })} /></div>
           </div>
-          {edit.sistema ? <p className="muted" style={{ fontSize: '0.8rem', marginBottom: 4 }}>El nombre y descripción de este rol principal se pueden cambiar libremente; la rama Administración y permisos sobre "roles" se mantienen protegidos para evitar bloqueos.</p> : null}
+          <div className="ramas-box" style={{ marginTop: 8 }}>
+            <label className="chk-opt" style={{ fontSize: '0.82rem', color: 'var(--texto)' }}>
+              <input
+                type="checkbox"
+                disabled={readOnly || !!edit.sistema}
+                checked={!!(edit.sistema || edit.acceso_global)}
+                onChange={(e) => setEdit({ ...edit, acceso_global: e.target.checked, _globalTouched: true })}
+              />
+              <span><b>🌐 Acceso global a todos los cuarteles e Inventario General</b> (sin restricción por cuartel — ej. Administrador, Supervisor, ADC)</span>
+            </label>
+          </div>
+          {edit.sistema ? <p className="muted" style={{ fontSize: '0.8rem', marginBottom: 4 }}>El nombre y descripción de este rol principal se pueden cambiar libremente; la rama Administración, el acceso global y permisos sobre "roles" se mantienen protegidos para evitar bloqueos.</p> : null}
 
           {ramas.length > 0 && (
             <div className="ramas-box">
@@ -506,12 +528,19 @@ export function Usuarios() {
       <div className="page-head"><h1>Usuarios</h1>
         {can('usuarios', 'escribir') && <button className="btn primary" onClick={() => setEdit({ activo: 1 })}>+ Nuevo usuario</button>}</div>
       <div className="table-wrap"><table className="responsive">
-        <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Activo</th><th>Último acceso</th><th /></tr></thead>
+        <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Cuartel / Alcance</th><th>Activo</th><th>Último acceso</th><th /></tr></thead>
         <tbody>{rows.map((r) => (
           <tr key={r.id}>
             <td data-label="Usuario"><b>{r.username}</b></td>
             <td data-label="Nombre">{r.nombre || '-'}</td>
             <td data-label="Rol">{r.rol || '-'}</td>
+            <td data-label="Cuartel">
+              {r.acceso_global
+                ? <span className="badge b-operativa">🌐 Global{r.cuartel ? ` · ${r.cuartel}` : ''}</span>
+                : r.cuartel
+                  ? <span className="badge b-en_revision">🏢 {r.cuartel}</span>
+                  : <span className="muted">Sin asignar</span>}
+            </td>
             <td data-label="Activo">{r.activo ? 'Sí' : 'No'}</td>
             <td data-label="Último acceso">{r.ultimo_acceso || '-'}</td>
             <td className="actions-cell"><div className="actions" style={{ justifyContent: 'flex-end' }}>
@@ -523,7 +552,8 @@ export function Usuarios() {
         fields={[{ name: 'username', label: 'Usuario (login)', required: true }, { name: 'nombre', label: 'Nombre' },
           { name: 'password', label: edit.id ? 'Nueva contraseña (opcional · mín. 8, Mayús/minús/núm.)' : 'Contraseña (mín. 8, Mayús/minús/núm.)', type: 'password', required: !edit.id },
           { name: 'rol_id', label: 'Rol', required: true, optionsFrom: { resource: 'roles' } },
-          { name: 'personal_id', label: 'Vincular a personal', optionsFrom: { resource: 'personal', label: (r) => `${r.apellido || ''} ${r.nombre}` } },
+          { name: 'cuartel_id', label: 'Cuartel predeterminado (restringe inventario si el rol no es global)', optionsFrom: { resource: 'cuarteles', label: (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}` } },
+          { name: 'personal_id', label: 'Vincular a personal', optionsFrom: { resource: 'personal', label: (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim() } },
           { name: 'activo', label: 'Activo', type: 'checkbox' }]} />}
     </>
   );
@@ -605,7 +635,11 @@ export function Perfil() {
       <div className="form-grid" style={{ alignItems: 'start' }}>
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Cuenta y contraseña</h3>
-          <p><b>Usuario:</b> {user.username}<br /><b>Rol:</b> {user.rol}</p>
+          <p>
+            <b>Usuario:</b> {user.username}<br />
+            <b>Rol:</b> {user.rol}<br />
+            <b>Alcance:</b> {user.acceso_global ? 'Global (todos los cuarteles)' : (user.cuartel ? `Cuartel ${user.cuartel}` : 'Sin cuartel restringido')}
+          </p>
           <form onSubmit={submit}>
             <label>Contraseña actual</label><input type="password" autoComplete="current-password" value={f.actual} onChange={(e) => setF({ ...f, actual: e.target.value })} />
             <label style={{ marginTop: 10 }}>Nueva contraseña</label><input type="password" autoComplete="new-password" value={f.nueva} onChange={(e) => setF({ ...f, nueva: e.target.value })} />

@@ -298,4 +298,69 @@ test('flujo completo', async (t) => {
   const lockedRes = await call('/auth/login', { method: 'POST', body: { username: 'lector', password: 'WrongPass1' } });
   assert.equal(lockedRes.status, 423);
   assert.equal(lockedRes.data.code, 'ACCOUNT_LOCKED');
+
+  // Restricción por cuartel asignado al crear usuario + acceso global para Supervisor, Administrador y ADC
+  const cuartelesList = (await call('/cuarteles', { token })).data;
+  const c1 = cuartelesList.find((x) => x.codigo === 'C-01');
+  const c2 = cuartelesList.find((x) => x.codigo === 'C-02');
+  assert.ok(c1 && c2);
+
+  // Usuario con rol no global (Líder de Postura) asignado a Cuartel 1 -> solo ve unidades e inventario de Cuartel 1
+  const uC1 = await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'lider_c1', password: 'Lider123', nombre: 'Líder C1', rol_id: rLider.id, cuartel_id: c1.id },
+  });
+  assert.equal(uC1.status, 201);
+  const c1Login = (await call('/auth/login', { method: 'POST', body: { username: 'lider_c1', password: 'Lider123' } })).data;
+  const c1Token = c1Login.token;
+  assert.equal(c1Login.user.cuartel_id, c1.id);
+  assert.equal(c1Login.user.acceso_global, false);
+  assert.equal(c1Login.user.cuartel_restringido, c1.id);
+
+  const c1Unidades = (await call('/unidades', { token: c1Token })).data;
+  assert.ok(c1Unidades.length > 0 && c1Unidades.every((u) => u.cuartel_id === c1.id));
+  assert.ok(!c1Unidades.some((u) => u.id === b2.id));
+
+  const c1Inv = (await call('/inventario', { token: c1Token })).data;
+  assert.ok(c1Inv.length > 0 && c1Inv.every((it) => it.unidad_id !== b2.id));
+  // No puede acceder a la ficha ni crear inventario en unidad de otro cuartel ni gestionar inventario general
+  assert.equal((await call(`/unidades/${b2.id}/ficha`, { token: c1Token })).status, 403);
+  assert.equal((await call('/inventario', { method: 'POST', token: c1Token, body: { unidad_id: b2.id, implemento_id: 1 } })).status, 403);
+  assert.equal((await call('/implementos', { method: 'POST', token: c1Token, body: { nombre: 'Bloqueado' } })).status, 403);
+  assert.equal((await call('/pdf/implementos', { token: c1Token })).status, 403);
+  assert.equal((await call(`/pdf/inventario/${b2.id}`, { token: c1Token })).status, 403);
+
+  // Rol futuro ADC -> detecta acceso_global=true automáticamente y ve TODOS los cuarteles e inventario general aunque tenga cuartel asignado
+  const rAdc = await call('/roles', {
+    method: 'POST', token,
+    body: { nombre: 'ADC', descripcion: 'Administrador de Control', permisos: { cuarteles: { leer: true }, unidades: { leer: true }, inventario: { leer: true }, implementos: { leer: true, escribir: true }, reportes: { leer: true } } },
+  });
+  assert.equal(rAdc.status, 201);
+  assert.equal(rAdc.data.acceso_global, true);
+  await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'adc1', password: 'AdcPass1', nombre: 'Usuario ADC', rol_id: rAdc.data.id, cuartel_id: c1.id },
+  });
+  const adcLogin = (await call('/auth/login', { method: 'POST', body: { username: 'adc1', password: 'AdcPass1' } })).data;
+  assert.equal(adcLogin.user.acceso_global, true);
+  assert.equal(adcLogin.user.cuartel_restringido, null);
+  const adcUnidades = (await call('/unidades', { token: adcLogin.token })).data;
+  assert.ok(adcUnidades.some((u) => u.cuartel_id === c1.id) && adcUnidades.some((u) => u.cuartel_id === c2.id));
+  assert.equal((await call('/pdf/implementos', { token: adcLogin.token })).status, 200);
+
+  // Dotaciones: estado_faena visible y editable SOLO por Administrador, Supervisor y ADC (oculto para otros roles)
+  const dotAdmin = await call('/dotaciones', {
+    method: 'POST', token,
+    body: { personal_id: 1, unidad_id: b1.id, cuartel_id: c1.id, clave: 'Bravo 10', turno: 'Turno B', funcion: 'Brigadista Maquinista', estado_faena: 'Vacaciones' },
+  });
+  assert.equal(dotAdmin.status, 201);
+  const dotForAdmin = (await call(`/dotaciones/${dotAdmin.data.id}`, { token })).data;
+  assert.equal(dotForAdmin.estado_faena, 'Vacaciones');
+  const dotForSup = (await call(`/dotaciones/${dotAdmin.data.id}`, { token: st })).data;
+  assert.equal(dotForSup.estado_faena, 'Vacaciones');
+  const dotForLider = (await call(`/dotaciones/${dotAdmin.data.id}`, { token: c1Token })).data;
+  assert.equal(dotForLider.estado_faena, undefined);
+  assert.equal(dotForLider.clave, 'Bravo 10');
+  const dotListLider = (await call('/dotaciones', { token: c1Token })).data;
+  assert.ok(dotListLider.every((x) => x.estado_faena === undefined));
 });

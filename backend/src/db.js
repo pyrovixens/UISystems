@@ -215,7 +215,8 @@ CREATE TABLE IF NOT EXISTS roles (
   nombre TEXT NOT NULL UNIQUE,
   descripcion TEXT,
   sistema INTEGER DEFAULT 0,
-  ramas_json TEXT
+  ramas_json TEXT,
+  acceso_global INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS permisos (
   rol_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
@@ -239,6 +240,7 @@ CREATE TABLE IF NOT EXISTS usuarios (
   username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, nombre TEXT,
   rol_id INTEGER REFERENCES roles(id) ON DELETE SET NULL,
   personal_id INTEGER REFERENCES personal(id) ON DELETE SET NULL,
+  cuartel_id INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL,
   activo INTEGER DEFAULT 1, ultimo_acceso TEXT,
   intentos_fallidos INTEGER DEFAULT 0, bloqueado_hasta TEXT
 );
@@ -268,9 +270,13 @@ CREATE TABLE IF NOT EXISTS inventario (
 );
 CREATE TABLE IF NOT EXISTS dotaciones (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  unidad_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  unidad_id INTEGER REFERENCES unidades(id) ON DELETE SET NULL,
   personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
-  turno TEXT, funcion TEXT, fecha_inicio TEXT, fecha_fin TEXT
+  cuartel_id INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL,
+  clave TEXT,
+  turno TEXT, funcion TEXT,
+  estado_faena TEXT DEFAULT 'En turno',
+  fecha_inicio TEXT, fecha_fin TEXT
 );
 CREATE TABLE IF NOT EXISTS prendas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -388,7 +394,9 @@ async function runInitDb() {
   if (isPostgres) {
     let schemaReady = false;
     try {
-      await db.get('SELECT 1 AS ok FROM roles LIMIT 1');
+      await db.get('SELECT acceso_global FROM roles LIMIT 1');
+      await db.get('SELECT cuartel_id FROM usuarios LIMIT 1');
+      await db.get('SELECT estado_faena, clave, cuartel_id FROM dotaciones LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -397,21 +405,42 @@ async function runInitDb() {
       const schemaPath = path.join(__dirname, '..', '..', 'supabase', 'schema.sql');
       const sql = fs.readFileSync(schemaPath, 'utf8');
       await db.exec(sql);
+      await db.exec('ALTER TABLE roles ADD COLUMN IF NOT EXISTS acceso_global INTEGER DEFAULT 0;');
+      await db.exec('ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL;');
+      await db.exec('CREATE INDEX IF NOT EXISTS idx_usuarios_cuartel ON usuarios(cuartel_id);');
+      await db.exec('ALTER TABLE dotaciones ALTER COLUMN unidad_id DROP NOT NULL;');
+      await db.exec('ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL;');
+      await db.exec('ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS clave TEXT;');
+      await db.exec("ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS estado_faena TEXT DEFAULT 'En turno';");
+      await db.exec('CREATE INDEX IF NOT EXISTS idx_dotaciones_cuartel ON dotaciones(cuartel_id);');
+      await db.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1);`);
     }
   } else {
     sqliteDb.exec(SQLITE_SCHEMA);
     // Migraciones idempotentes para bases SQLite existentes
     const addCol = (tbl, col, def) => {
       const cols = sqliteDb.prepare(`PRAGMA table_info(${tbl})`).all().map((c) => c.name);
-      if (!cols.includes(col)) sqliteDb.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${def}`);
+      if (!cols.includes(col)) {
+        sqliteDb.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${def}`);
+        return true;
+      }
+      return false;
     };
     addCol('inventario', 'extras_json', 'TEXT');
     addCol('implementos', 'extras_json', 'TEXT');
     addCol('chequeo_detalle', 'ubicacion_anterior', 'TEXT');
     addCol('chequeo_detalle', 'ubicacion_nueva', 'TEXT');
     addCol('roles', 'ramas_json', 'TEXT');
+    const addedGlobal = addCol('roles', 'acceso_global', 'INTEGER DEFAULT 0');
+    addCol('usuarios', 'cuartel_id', 'INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL');
     addCol('usuarios', 'intentos_fallidos', 'INTEGER DEFAULT 0');
     addCol('usuarios', 'bloqueado_hasta', 'TEXT');
+    addCol('dotaciones', 'cuartel_id', 'INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL');
+    addCol('dotaciones', 'clave', 'TEXT');
+    addCol('dotaciones', 'estado_faena', "TEXT DEFAULT 'En turno'");
+    if (addedGlobal) {
+      sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
+    }
   }
 
   // Semilla idempotente de celdas configurables por defecto

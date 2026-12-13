@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { db, audit, tx, nowLocal, todayDate, MODULOS, RAMAS, ALL_RAMAS, DEFAULT_CAMPOS } from './db.js';
-import { login, logoutSession, revokeUserSessions, authRequired, can, parseRamas, SECURITY_POLICY, validatePasswordStrength } from './auth.js';
+import { login, logoutSession, revokeUserSessions, authRequired, can, parseRamas, isGlobalRoleName, SECURITY_POLICY, validatePasswordStrength } from './auth.js';
 import { RESOURCES } from './resources.js';
 import { crearFalla, recalcularEstadoUnidad, sugerirMedida } from './fallas.js';
 import { escalarRevision, REV_SQL, hydrateRevision } from './revisiones.js';
@@ -32,6 +32,41 @@ const FALLAS_SQL = `SELECT f.*, u.nombre AS unidad, u.estado AS estado_unidad, u
   FROM fallas f JOIN unidades u ON u.id = f.unidad_id LEFT JOIN usuarios us ON us.id = f.reportado_por
   LEFT JOIN inventario inv ON inv.id = f.inventario_id LEFT JOIN implementos i ON i.id = inv.implemento_id`;
 const esSupervisor = (user) => !!user?.permisos?.revisiones?.modificar;
+const puedeVerEstadoDotacion = (user) => !!(user?.acceso_global || esSupervisor(user));
+const ESTADOS_FAENA_VALIDOS = ['En turno', 'Fuera de Faena', 'Vacaciones', 'Licencia'];
+const sanitizeDotacionRow = (row, user) => {
+  if (!row || puedeVerEstadoDotacion(user)) return row;
+  const { estado_faena: _omit, ...rest } = row;
+  return rest;
+};
+const scopeCuartel = (user) => user?.cuartel_restringido || null;
+const applyCuartelScope = (name, user, where, params) => {
+  const cid = scopeCuartel(user);
+  if (!cid) return;
+  if (name === 'cuarteles') { where.push('c.id = ?'); params.push(cid); }
+  else if (['unidades', 'inventario'].includes(name)) { where.push('u.cuartel_id = ?'); params.push(cid); }
+  else if (name === 'dotaciones') { where.push('COALESCE(d.cuartel_id, u.cuartel_id, p.cuartel_id) = ?'); params.push(cid); }
+  else if (['personal', 'vestimenta'].includes(name)) { where.push('p.cuartel_id = ?'); params.push(cid); }
+};
+const assertGlobalAccess = (user, msg = 'Acceso restringido: solo roles con acceso global (Administrador, Supervisor o ADC) pueden gestionar esta sección.') => {
+  if (scopeCuartel(user)) throw fail(403, msg);
+};
+const assertUnidadInScope = async (user, unidadId) => {
+  const cid = scopeCuartel(user);
+  if (!cid) return;
+  const u = await db.get('SELECT cuartel_id FROM unidades WHERE id = ?', unidadId);
+  if (!u || Number(u.cuartel_id) !== cid) {
+    throw fail(403, 'Acceso restringido: solo puedes ver o gestionar el inventario y unidades de tu cuartel asignado.');
+  }
+};
+const assertPersonalInScope = async (user, personalId) => {
+  const cid = scopeCuartel(user);
+  if (!cid) return;
+  const p = await db.get('SELECT cuartel_id FROM personal WHERE id = ?', personalId);
+  if (!p || Number(p.cuartel_id) !== cid) {
+    throw fail(403, 'Acceso restringido: solo puedes gestionar personal de tu cuartel asignado.');
+  }
+};
 const assertNoEnRevision = async (user, modulo, id) => {
   if (esSupervisor(user)) return;
   const lock = await db.get("SELECT id FROM revisiones WHERE referencia_modulo = ? AND referencia_id = ? AND estado = 'en_revision' LIMIT 1", modulo, id);
@@ -173,19 +208,43 @@ export function createApp() {
     api.get(`/${name}`, can(name, 'leer'), wrap(async (req, res) => {
       const where = []; const params = [];
       for (const [q, col] of Object.entries(cfg.filters || {})) {
+        if (name === 'dotaciones' && q === 'estado_faena' && !puedeVerEstadoDotacion(req.user)) continue;
         if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
       }
       cfg.extraWhere?.(req.query, where, params);
+      applyCuartelScope(name, req.user, where, params);
       const sql = `${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${cfg.order}`;
-      res.json((await db.all(sql, ...params)).map(parseExtrasRow));
+      let rows = (await db.all(sql, ...params)).map(parseExtrasRow);
+      if (name === 'dotaciones') rows = rows.map((r) => sanitizeDotacionRow(r, req.user));
+      res.json(rows);
     }));
     api.get(`/${name}/:id`, can(name, 'leer'), wrap(async (req, res) => {
-      const row = await db.get(`${cfg.list} WHERE ${alias}.id = ?`, req.params.id);
+      const where = [`${alias}.id = ?`];
+      const params = [req.params.id];
+      applyCuartelScope(name, req.user, where, params);
+      const row = await db.get(`${cfg.list} WHERE ${where.join(' AND ')}`, ...params);
       if (!row) throw fail(404, 'No encontrado');
-      res.json(parseExtrasRow(row));
+      res.json(name === 'dotaciones' ? sanitizeDotacionRow(parseExtrasRow(row), req.user) : parseExtrasRow(row));
     }));
     api.post(`/${name}`, can(name, 'escribir'), wrap(async (req, res) => {
       const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      if (name === 'dotaciones') {
+        if (!puedeVerEstadoDotacion(req.user)) delete data.estado_faena;
+        else if (data.estado_faena && !ESTADOS_FAENA_VALIDOS.includes(data.estado_faena)) {
+          throw fail(400, 'Estado de faena inválido');
+        }
+      }
+      const cid = scopeCuartel(req.user);
+      if (cid) {
+        if (name === 'implementos' || name === 'cuarteles') assertGlobalAccess(req.user);
+        if (name === 'unidades' || name === 'personal') data.cuartel_id = cid;
+        if (name === 'inventario') await assertUnidadInScope(req.user, data.unidad_id);
+        if (name === 'dotaciones') {
+          if (data.unidad_id) await assertUnidadInScope(req.user, data.unidad_id);
+          data.cuartel_id = cid;
+        }
+        if (name === 'vestimenta') await assertPersonalInScope(req.user, data.personal_id);
+      }
       for (const f of cfg.required) if (data[f] == null) throw fail(400, `Campo requerido: ${f}`);
       const keys = Object.keys(data);
       const r = await db.run(`INSERT INTO ${cfg.table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...Object.values(data));
@@ -218,6 +277,44 @@ export function createApp() {
     api.put(`/${name}/:id`, can(name, 'modificar'), wrap(async (req, res) => {
       if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);
       const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      if (name === 'dotaciones') {
+        if (!puedeVerEstadoDotacion(req.user)) delete data.estado_faena;
+        else if (data.estado_faena && !ESTADOS_FAENA_VALIDOS.includes(data.estado_faena)) {
+          throw fail(400, 'Estado de faena inválido');
+        }
+      }
+      const cid = scopeCuartel(req.user);
+      if (cid) {
+        if (name === 'implementos' || name === 'cuarteles') assertGlobalAccess(req.user);
+        if (name === 'unidades') {
+          await assertUnidadInScope(req.user, req.params.id);
+          data.cuartel_id = cid;
+        }
+        if (name === 'personal') {
+          await assertPersonalInScope(req.user, req.params.id);
+          data.cuartel_id = cid;
+        }
+        if (name === 'inventario') {
+          const cur = await db.get(`SELECT unidad_id FROM ${cfg.table} WHERE id = ?`, req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          await assertUnidadInScope(req.user, cur.unidad_id);
+          if (data.unidad_id) await assertUnidadInScope(req.user, data.unidad_id);
+        }
+        if (name === 'dotaciones') {
+          const cur = await db.get(`SELECT d.unidad_id, COALESCE(d.cuartel_id, u.cuartel_id, p.cuartel_id) AS cid
+            FROM dotaciones d LEFT JOIN unidades u ON u.id = d.unidad_id JOIN personal p ON p.id = d.personal_id WHERE d.id = ?`, req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          if (Number(cur.cid) !== cid) throw fail(403, 'Acceso restringido a tu cuartel asignado.');
+          if (data.unidad_id) await assertUnidadInScope(req.user, data.unidad_id);
+          data.cuartel_id = cid;
+        }
+        if (name === 'vestimenta') {
+          const cur = await db.get('SELECT personal_id FROM vestimenta WHERE id = ?', req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          await assertPersonalInScope(req.user, cur.personal_id);
+          if (data.personal_id) await assertPersonalInScope(req.user, data.personal_id);
+        }
+      }
       const keys = Object.keys(data);
       if (!keys.length) throw fail(400, 'Sin datos');
       const before = name === 'inventario' ? await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, req.params.id) : null;
@@ -275,6 +372,28 @@ export function createApp() {
     }));
     api.delete(`/${name}/:id`, can(name, 'borrar'), wrap(async (req, res) => {
       if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);
+      const cid = scopeCuartel(req.user);
+      if (cid) {
+        if (name === 'implementos' || name === 'cuarteles') assertGlobalAccess(req.user);
+        if (name === 'unidades') await assertUnidadInScope(req.user, req.params.id);
+        if (name === 'personal') await assertPersonalInScope(req.user, req.params.id);
+        if (name === 'inventario') {
+          const cur = await db.get(`SELECT unidad_id FROM ${cfg.table} WHERE id = ?`, req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          await assertUnidadInScope(req.user, cur.unidad_id);
+        }
+        if (name === 'dotaciones') {
+          const cur = await db.get(`SELECT COALESCE(d.cuartel_id, u.cuartel_id, p.cuartel_id) AS cid
+            FROM dotaciones d LEFT JOIN unidades u ON u.id = d.unidad_id JOIN personal p ON p.id = d.personal_id WHERE d.id = ?`, req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          if (Number(cur.cid) !== cid) throw fail(403, 'Acceso restringido a tu cuartel asignado.');
+        }
+        if (name === 'vestimenta') {
+          const cur = await db.get('SELECT personal_id FROM vestimenta WHERE id = ?', req.params.id);
+          if (!cur) throw fail(404, 'No encontrado');
+          await assertPersonalInScope(req.user, cur.personal_id);
+        }
+      }
       const r = await db.run(`DELETE FROM ${cfg.table} WHERE id = ?`, req.params.id);
       if (!r.changes) throw fail(404, 'No encontrado');
       await audit(req.user, 'borrar', name, Number(req.params.id));
@@ -298,8 +417,20 @@ export function createApp() {
       ? await db.get('SELECT u.*, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', unidadDestinoId)
       : null;
     if ((tipoDestino === 'unidad' || tipoDestino === 'cuartel') && !uDest) throw fail(404, 'Unidad de destino no encontrada');
+    const cidTras = scopeCuartel(req.user);
+    if (cidTras && uDest && Number(uDest.cuartel_id) !== cidTras) {
+      throw fail(403, 'Acceso restringido: solo puedes trasladar ítems dentro de tu cuartel asignado.');
+    }
 
-    for (const id of ids) await assertNoEnRevision(req.user, 'inventario', id);
+    for (const id of ids) {
+      await assertNoEnRevision(req.user, 'inventario', id);
+      if (cidTras) {
+        const cur = await db.get('SELECT u.cuartel_id FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id WHERE inv.id = ?', id);
+        if (!cur || Number(cur.cuartel_id) !== cidTras) {
+          throw fail(403, 'Acceso restringido: no puedes trasladar ítems de otro cuartel.');
+        }
+      }
+    }
 
     const out = await tx(async () => {
       const traslados = [];
@@ -480,6 +611,7 @@ export function createApp() {
 
   // ---------- Ficha consolidada de unidad ----------
   api.get('/unidades/:id/ficha', can('unidades', 'leer'), wrap(async (req, res) => {
+    await assertUnidadInScope(req.user, req.params.id);
     const unidad = await db.get(`${RESOURCES.unidades.list} WHERE u.id = ?`, req.params.id);
     if (!unidad) throw fail(404, 'Unidad no encontrada');
     const canRead = (m) => !!req.user?.permisos?.[m]?.leer;
@@ -487,7 +619,8 @@ export function createApp() {
       ? (await db.all(`${RESOURCES.inventario.list} WHERE inv.unidad_id = ? ORDER BY i.categoria, i.nombre`, unidad.id)).map(parseExtrasRow)
       : null;
     const dotaciones = canRead('dotaciones')
-      ? await db.all(`${RESOURCES.dotaciones.list} WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido, p.nombre`, unidad.id)
+      ? (await db.all(`${RESOURCES.dotaciones.list} WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido, p.nombre`, unidad.id))
+        .map((r) => sanitizeDotacionRow(r, req.user))
       : null;
     const fallas = canRead('fallas')
       ? await db.all(`${FALLAS_SQL} WHERE f.unidad_id = ?
@@ -517,6 +650,7 @@ export function createApp() {
     res.json(roles.map((r) => ({
       ...r,
       usuarios: Number(r.usuarios || 0),
+      acceso_global: !!(r.sistema || r.acceso_global),
       ramas: parseRamas(r.ramas_json, !!r.sistema),
       permisos: Object.fromEntries(MODULOS.map((m) => {
         const p = perms.find((x) => x.rol_id === r.id && x.modulo === m) || {};
@@ -539,13 +673,16 @@ export function createApp() {
     if (!nombre) throw fail(400, 'Nombre requerido');
     const descripcion = req.body.descripcion != null ? String(req.body.descripcion).trim() || null : null;
     const ramasJson = req.body.ramas !== undefined ? sanitizeRamas(req.body.ramas, false) : null;
+    const accesoGlobal = req.body.acceso_global !== undefined
+      ? (req.body.acceso_global ? 1 : 0)
+      : (isGlobalRoleName(nombre) ? 1 : 0);
     const id = await tx(async () => {
-      const r = await db.run('INSERT INTO roles (nombre, descripcion, ramas_json) VALUES (?,?,?)', nombre, descripcion, ramasJson);
+      const r = await db.run('INSERT INTO roles (nombre, descripcion, ramas_json, acceso_global) VALUES (?,?,?,?)', nombre, descripcion, ramasJson, accesoGlobal);
       await savePermisos(Number(r.lastInsertRowid), req.body.permisos);
       return Number(r.lastInsertRowid);
     });
-    await audit(req.user, 'crear', 'roles', id, { nombre, descripcion, ramas: req.body.ramas });
-    res.status(201).json({ id });
+    await audit(req.user, 'crear', 'roles', id, { nombre, descripcion, ramas: req.body.ramas, acceso_global: !!accesoGlobal });
+    res.status(201).json({ id, acceso_global: !!accesoGlobal });
   }));
   api.put('/roles/:id', can('roles', 'modificar'), wrap(async (req, res) => {
     const rol = await db.get('SELECT * FROM roles WHERE id = ?', req.params.id);
@@ -554,16 +691,19 @@ export function createApp() {
     if (!nombre) throw fail(400, 'Nombre requerido');
     const descripcion = req.body.descripcion !== undefined ? (String(req.body.descripcion).trim() || null) : rol.descripcion;
     const ramasJson = req.body.ramas !== undefined ? sanitizeRamas(req.body.ramas, !!rol.sistema) : rol.ramas_json;
+    const accesoGlobal = rol.sistema
+      ? 1
+      : (req.body.acceso_global !== undefined ? (req.body.acceso_global ? 1 : 0) : (rol.acceso_global ? 1 : 0));
     await tx(async () => {
-      await db.run('UPDATE roles SET nombre = ?, descripcion = ?, ramas_json = ? WHERE id = ?', nombre, descripcion, ramasJson, rol.id);
+      await db.run('UPDATE roles SET nombre = ?, descripcion = ?, ramas_json = ?, acceso_global = ? WHERE id = ?', nombre, descripcion, ramasJson, accesoGlobal, rol.id);
       if (req.body.permisos) {
         // Protección: el rol administrador del sistema no puede perder la gestión de roles
         if (rol.sistema) req.body.permisos.roles = { leer: true, escribir: true, modificar: true, borrar: true };
         await savePermisos(rol.id, req.body.permisos);
       }
     });
-    await audit(req.user, 'modificar', 'roles', rol.id, { nombre, descripcion, ramas: req.body.ramas, permisos_actualizados: !!req.body.permisos });
-    res.json({ ok: true, nombre, descripcion, ramas: parseRamas(ramasJson, !!rol.sistema) });
+    await audit(req.user, 'modificar', 'roles', rol.id, { nombre, descripcion, ramas: req.body.ramas, acceso_global: !!accesoGlobal, permisos_actualizados: !!req.body.permisos });
+    res.json({ ok: true, nombre, descripcion, acceso_global: !!accesoGlobal, ramas: parseRamas(ramasJson, !!rol.sistema) });
   }));
   api.delete('/roles/:id', can('roles', 'borrar'), wrap(async (req, res) => {
     const rol = await db.get('SELECT * FROM roles WHERE id = ?', req.params.id);
@@ -578,19 +718,24 @@ export function createApp() {
 
   // ---------- Usuarios ----------
   api.get('/usuarios', can('usuarios', 'leer'), wrap(async (req, res) => {
-    res.json(await db.all(`SELECT u.id, u.username, u.nombre, u.rol_id, u.personal_id, u.activo, u.ultimo_acceso, r.nombre AS rol
-      FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id ORDER BY u.username`));
+    const rows = await db.all(`SELECT u.id, u.username, u.nombre, u.rol_id, u.personal_id, u.cuartel_id, u.activo, u.ultimo_acceso,
+      r.nombre AS rol, r.sistema AS rol_sistema, r.acceso_global AS rol_acceso_global, c.nombre AS cuartel
+      FROM usuarios u
+      LEFT JOIN roles r ON r.id = u.rol_id
+      LEFT JOIN cuarteles c ON c.id = u.cuartel_id
+      ORDER BY u.username`);
+    res.json(rows.map((u) => ({ ...u, acceso_global: !!(u.rol_sistema || u.rol_acceso_global) })));
   }));
   api.post('/usuarios', can('usuarios', 'escribir'), wrap(async (req, res) => {
-    const { username, password, nombre, rol_id, personal_id, activo = 1 } = req.body;
+    const { username, password, nombre, rol_id, personal_id, cuartel_id, activo = 1 } = req.body;
     if (!username) throw fail(400, 'Usuario requerido');
     const pwErr = validatePasswordStrength(password);
     if (pwErr) throw fail(400, pwErr);
     const r = await db.run(
-      'INSERT INTO usuarios (username, password_hash, nombre, rol_id, personal_id, activo) VALUES (?,?,?,?,?,?)',
-      String(username).trim(), bcrypt.hashSync(password, 10), nombre ?? null, rol_id || null, personal_id || null, activo ? 1 : 0,
+      'INSERT INTO usuarios (username, password_hash, nombre, rol_id, personal_id, cuartel_id, activo) VALUES (?,?,?,?,?,?,?)',
+      String(username).trim(), bcrypt.hashSync(password, 10), nombre ?? null, rol_id || null, personal_id || null, cuartel_id || null, activo ? 1 : 0,
     );
-    await audit(req.user, 'crear', 'usuarios', Number(r.lastInsertRowid), { username, rol_id });
+    await audit(req.user, 'crear', 'usuarios', Number(r.lastInsertRowid), { username, rol_id, cuartel_id: cuartel_id || null });
     res.status(201).json({ id: Number(r.lastInsertRowid) });
   }));
   api.put('/usuarios/:id', can('usuarios', 'modificar'), wrap(async (req, res) => {
@@ -598,10 +743,11 @@ export function createApp() {
     if (!u) throw fail(404, 'No encontrado');
     const b = req.body;
     const personalId = b.personal_id === undefined ? u.personal_id : (b.personal_id || null);
+    const cuartelId = b.cuartel_id === undefined ? u.cuartel_id : (b.cuartel_id || null);
     const activo = (b.activo ?? u.activo) ? 1 : 0;
     await db.run(
-      'UPDATE usuarios SET username=?, nombre=?, rol_id=?, personal_id=?, activo=?, intentos_fallidos=0, bloqueado_hasta=NULL WHERE id=?',
-      b.username ?? u.username, b.nombre ?? u.nombre, b.rol_id ?? u.rol_id, personalId, activo, u.id,
+      'UPDATE usuarios SET username=?, nombre=?, rol_id=?, personal_id=?, cuartel_id=?, activo=?, intentos_fallidos=0, bloqueado_hasta=NULL WHERE id=?',
+      b.username ?? u.username, b.nombre ?? u.nombre, b.rol_id ?? u.rol_id, personalId, cuartelId, activo, u.id,
     );
     if (!activo) await revokeUserSessions(u.id);
     if (b.password) {
@@ -626,6 +772,7 @@ export function createApp() {
     if (req.query.unidad_id) { where.push('c.unidad_id = ?'); p.push(req.query.unidad_id); }
     if (req.query.tipo) { where.push('c.tipo = ?'); p.push(req.query.tipo); }
     if (req.query.resultado) { where.push('c.resultado = ?'); p.push(req.query.resultado); }
+    if (scopeCuartel(req.user)) { where.push('u.cuartel_id = ?'); p.push(scopeCuartel(req.user)); }
     res.json(await db.all(`SELECT c.*, u.nombre AS unidad, us.nombre AS responsable,
         (SELECT CAST(COUNT(*) AS INTEGER) FROM chequeo_detalle d WHERE d.chequeo_id = c.id AND d.estado != 'ok') AS observaciones_count
       FROM chequeos c JOIN unidades u ON u.id = c.unidad_id LEFT JOIN usuarios us ON us.id = c.usuario_id
@@ -634,6 +781,7 @@ export function createApp() {
   api.get('/chequeos/:id', can('chequeos', 'leer'), wrap(async (req, res) => {
     const c = await getChequeo(req.params.id);
     if (!c) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, c.unidad_id);
     res.json(c);
   }));
   /**
@@ -646,6 +794,7 @@ export function createApp() {
     const actualizar = req.body.actualizar_inventario ?? tipo === 'cuadratura';
     const actualizarUbicacion = req.body.actualizar_ubicaciones ?? true;
     if (!unidad_id) throw fail(400, 'Unidad requerida');
+    await assertUnidadInScope(req.user, unidad_id);
     const result = await tx(async () => {
       const ch = await db.run(
         'INSERT INTO chequeos (unidad_id, usuario_id, fecha, tipo, observaciones) VALUES (?,?,?,?,?)',
@@ -733,6 +882,11 @@ export function createApp() {
     res.status(201).json(result);
   }));
   api.delete('/chequeos/:id', can('chequeos', 'borrar'), wrap(async (req, res) => {
+    if (scopeCuartel(req.user)) {
+      const ch = await db.get('SELECT unidad_id FROM chequeos WHERE id = ?', req.params.id);
+      if (!ch) throw fail(404, 'No encontrado');
+      await assertUnidadInScope(req.user, ch.unidad_id);
+    }
     await db.run('DELETE FROM chequeos WHERE id = ?', req.params.id);
     await audit(req.user, 'borrar', 'chequeos', Number(req.params.id));
     res.json({ ok: true });
@@ -746,6 +900,7 @@ export function createApp() {
     if (req.query.unidad_id) { where.push('f.unidad_id = ?'); p.push(req.query.unidad_id); }
     if (req.query.severidad) { where.push('f.severidad = ?'); p.push(req.query.severidad); }
     if (req.query.categoria) { where.push('f.categoria = ?'); p.push(req.query.categoria); }
+    if (scopeCuartel(req.user)) { where.push('u.cuartel_id = ?'); p.push(scopeCuartel(req.user)); }
     res.json(await db.all(`${FALLAS_SQL} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY CASE f.estado WHEN 'abierta' THEN 0 WHEN 'en_reparacion' THEN 1 ELSE 2 END,
       CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END, f.fecha DESC`, ...p));
@@ -756,10 +911,12 @@ export function createApp() {
   api.get('/fallas/:id', can('fallas', 'leer'), wrap(async (req, res) => {
     const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, req.params.id);
     if (!f) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, f.unidad_id);
     res.json(f);
   }));
   api.post('/fallas', can('fallas', 'escribir'), wrap(async (req, res) => {
     if (!req.body.unidad_id || !req.body.titulo) throw fail(400, 'Unidad y título requeridos');
+    await assertUnidadInScope(req.user, req.body.unidad_id);
     const out = await tx(async () => {
       const id = await crearFalla(req.body, req.user.id);
       const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, id);
@@ -791,6 +948,7 @@ export function createApp() {
     await assertNoEnRevision(req.user, 'fallas', req.params.id);
     const f = await db.get('SELECT * FROM fallas WHERE id = ?', req.params.id);
     if (!f) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, f.unidad_id);
     const data = pick(req.body, ['categoria', 'severidad', 'titulo', 'descripcion', 'medida_sugerida', 'estado', 'resolucion']);
     if (data.estado === 'cerrada' && f.estado !== 'cerrada') data.fecha_cierre = nowLocal();
     if (data.estado && data.estado !== 'cerrada') data.fecha_cierre = null;
@@ -806,6 +964,7 @@ export function createApp() {
     await assertNoEnRevision(req.user, 'fallas', req.params.id);
     const f = await db.get('SELECT * FROM fallas WHERE id = ?', req.params.id);
     if (!f) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, f.unidad_id);
     await tx(async () => {
       await db.run('DELETE FROM fallas WHERE id = ?', f.id);
       await recalcularEstadoUnidad(f.unidad_id);
@@ -919,28 +1078,46 @@ export function createApp() {
   // ---------- Dashboard / alertas ----------
   api.get('/dashboard', wrap(async (req, res) => {
     const n = async (sql, ...p) => Number((await db.get(sql, ...p))?.n || 0);
+    const cid = scopeCuartel(req.user);
     const alertas = [];
     const hoy = todayDate(0);
     const limite30 = todayDate(30);
-    const fallas = await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada'
-      ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`);
+    const fallas = cid
+      ? await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada' AND u.cuartel_id = ?
+          ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`, cid)
+      : await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada'
+          ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`);
     for (const f of fallas) alertas.push({ tipo: 'falla', nivel: f.severidad, titulo: `${f.unidad}: ${f.titulo}`, detalle: f.medida_sugerida, ref: f.id, unidad_id: f.unidad_id });
-    for (const v of await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
-        JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
-        WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? ORDER BY inv.fecha_vencimiento`, limite30)) {
+    const vencInv = cid
+      ? await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
+          JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
+          WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? AND u.cuartel_id = ? ORDER BY inv.fecha_vencimiento`, limite30, cid)
+      : await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
+          JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
+          WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? ORDER BY inv.fecha_vencimiento`, limite30);
+    for (const v of vencInv) {
       const vencido = v.fecha_vencimiento < hoy;
       alertas.push({ tipo: 'vencimiento', nivel: vencido ? 'alta' : 'media', titulo: `${v.unidad}: ${v.implemento} ${vencido ? 'VENCIDO' : 'vence'} ${v.fecha_vencimiento}`,
         detalle: 'Programar reemplazo o recertificación del implemento.', ref: v.id, unidad_id: v.unidad_id });
     }
-    for (const v of await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
-        JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
-        WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? ORDER BY v.fecha_vencimiento`, limite30)) {
+    const vencVest = cid
+      ? await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
+          JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
+          WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? AND p.cuartel_id = ? ORDER BY v.fecha_vencimiento`, limite30, cid)
+      : await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
+          JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
+          WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? ORDER BY v.fecha_vencimiento`, limite30);
+    for (const v of vencVest) {
       const vencido = v.fecha_vencimiento < hoy;
       alertas.push({ tipo: 'vestimenta', nivel: vencido ? 'alta' : 'media', titulo: `${v.persona}: ${v.prenda} ${vencido ? 'VENCIDA' : 'vence'} ${v.fecha_vencimiento}`,
         detalle: 'Gestionar reposición de la prenda con bodega.', ref: v.id, personal_id: v.personal_id });
     }
-    for (const d of await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
-        WHERE inv.cantidad_actual != inv.cantidad_esperada GROUP BY u.id, u.nombre`)) {
+    const descRows = cid
+      ? await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
+          WHERE inv.cantidad_actual != inv.cantidad_esperada AND u.cuartel_id = ? GROUP BY u.id, u.nombre`, cid)
+      : await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
+          WHERE inv.cantidad_actual != inv.cantidad_esperada GROUP BY u.id, u.nombre`);
+    for (const d of descRows) {
       alertas.push({ tipo: 'cuadratura', nivel: 'media', titulo: `${d.unidad}: ${d.n} ítem(s) descuadrados`,
         detalle: 'Realizar cuadratura de inventario y regularizar diferencias.', unidad_id: d.unidad_id });
     }
@@ -970,21 +1147,28 @@ export function createApp() {
     }
     res.json({
       totales: {
-        cuarteles: await n('SELECT COUNT(*) AS n FROM cuarteles'),
-        unidades: await n('SELECT COUNT(*) AS n FROM unidades'),
-        operativas: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa'"),
-        con_observaciones: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones'"),
-        fuera_de_servicio: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio'"),
-        personal: await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1'),
-        items: await n('SELECT COALESCE(SUM(cantidad_actual),0) AS n FROM inventario'),
-        fallas_abiertas: await n("SELECT COUNT(*) AS n FROM fallas WHERE estado != 'cerrada'"),
+        cuarteles: cid ? 1 : await n('SELECT COUNT(*) AS n FROM cuarteles'),
+        unidades: cid ? await n('SELECT COUNT(*) AS n FROM unidades WHERE cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM unidades'),
+        operativas: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa'"),
+        con_observaciones: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones'"),
+        fuera_de_servicio: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio'"),
+        personal: cid ? await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1 AND cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1'),
+        items: cid
+          ? await n('SELECT COALESCE(SUM(inv.cantidad_actual),0) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id WHERE u.cuartel_id = ?', cid)
+          : await n('SELECT COALESCE(SUM(cantidad_actual),0) AS n FROM inventario'),
+        fallas_abiertas: cid
+          ? await n("SELECT COUNT(*) AS n FROM fallas f JOIN unidades u ON u.id = f.unidad_id WHERE f.estado != 'cerrada' AND u.cuartel_id = ?", cid)
+          : await n("SELECT COUNT(*) AS n FROM fallas WHERE estado != 'cerrada'"),
         revisiones_pendientes: isSup
           ? await n("SELECT COUNT(*) AS n FROM revisiones WHERE estado IN ('pendiente','en_revision')")
           : await n("SELECT COUNT(*) AS n FROM revisiones WHERE reportado_por = ? AND estado = 'en_revision'", req.user.id),
       },
       alertas,
-      ultimos_chequeos: await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
-        JOIN unidades u ON u.id = c.unidad_id ORDER BY c.fecha DESC LIMIT 8`),
+      ultimos_chequeos: cid
+        ? await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
+            JOIN unidades u ON u.id = c.unidad_id WHERE u.cuartel_id = ? ORDER BY c.fecha DESC LIMIT 8`, cid)
+        : await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
+            JOIN unidades u ON u.id = c.unidad_id ORDER BY c.fecha DESC LIMIT 8`),
     });
   }));
 
@@ -1012,8 +1196,9 @@ export function createApp() {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     res.send(buf);
   };
-  const invImportOpts = (q) => ({
+  const invImportOpts = (q, user) => ({
     unidad_id: q.unidad_id || null,
+    cuartel_id: scopeCuartel(user),
     crear_implementos: q.crear_implementos !== '0',
     crear_unidades: q.crear_unidades === '1',
     modo: q.modo === 'insertar' ? 'insertar' : 'actualizar',
@@ -1029,23 +1214,26 @@ export function createApp() {
       if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
     }
     cfg.extraWhere?.(req.query, where, params);
+    applyCuartelScope('inventario', req.user, where, params);
     const rows = await db.all(`${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${cfg.order}`, ...params);
     const stamp = todayDate(0);
     sendXlsx(res, `inventario-${stamp}.xlsx`, await buildInventarioExcel(rows));
   }));
   excel.post('/inventario/preview', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
-    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query), req.user.permisos);
+    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query, req.user), req.user.permisos);
     res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
   }));
   excel.post('/inventario/importar', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
-    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query), req.user.permisos);
+    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query, req.user), req.user.permisos);
     res.status(201).json(await executeInventarioImport(plan, req.user));
   }));
 
   excel.get('/implementos/plantilla', can('implementos', 'leer'), wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
     sendXlsx(res, 'plantilla-implementos.xlsx', await buildImplementosExcel([], { plantilla: true }));
   }));
   excel.get('/implementos/exportar', can('implementos', 'leer'), wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
     const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
     const rows = await db.all(
       `${RESOURCES.implementos.list} ${where} ORDER BY ${RESOURCES.implementos.order}`,
@@ -1055,10 +1243,12 @@ export function createApp() {
     sendXlsx(res, `implementos-${stamp}.xlsx`, await buildImplementosExcel(rows));
   }));
   excel.post('/implementos/preview', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
     const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
     res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
   }));
   excel.post('/implementos/importar', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
     const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
     res.status(201).json(await executeImplementosImport(plan, req.user));
   }));
@@ -1109,6 +1299,7 @@ export function createApp() {
       if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
     }
     cfg.extraWhere?.(req.query, where, params);
+    applyCuartelScope('inventario', req.user, where, params);
     const items = await db.all(`${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY u.nombre, COALESCE(inv.ubicacion, '~'), i.nombre`, ...params);
     const { cols, mapRow } = await buildInvPdfSpec(!req.query.unidad_id);
     const totalEsp = items.reduce((a, x) => a + (Number(x.cantidad_esperada) || 0), 0);
@@ -1130,6 +1321,7 @@ export function createApp() {
   }));
 
   pdf.get('/inventario/:unidadId', wrap(async (req, res) => {
+    await assertUnidadInScope(req.user, req.params.unidadId);
     const u = await unidadOr404(req.params.unidadId);
     const items = await db.all(`${RESOURCES.inventario.list} WHERE inv.unidad_id = ? ORDER BY COALESCE(inv.ubicacion, '~'), i.categoria, i.nombre`, u.id);
     const { cols, mapRow } = await buildInvPdfSpec(false);
@@ -1148,6 +1340,7 @@ export function createApp() {
   }));
 
   pdf.get('/implementos', wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
     const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
     const items = await db.all(
       `${RESOURCES.implementos.list} ${where} ORDER BY i.categoria, i.nombre`,
@@ -1180,6 +1373,7 @@ export function createApp() {
   pdf.get('/chequeo/:id', wrap(async (req, res) => {
     const c = await getChequeo(req.params.id);
     if (!c) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, c.unidad_id);
     const titulo = c.tipo === 'cuadratura' ? 'Acta de Cuadratura de Inventario' : 'Informe de Revisión y Chequeo';
     const cambiosUb = c.detalles.filter((d) => (d.ubicacion_nueva || null) !== (d.ubicacion_anterior || null));
     pdfResponse(res, `${c.tipo}-${c.id}.pdf`, titulo, (doc) => {
@@ -1216,6 +1410,7 @@ export function createApp() {
   pdf.get('/falla/:id', wrap(async (req, res) => {
     const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, req.params.id);
     if (!f) throw fail(404, 'No encontrado');
+    await assertUnidadInScope(req.user, f.unidad_id);
     pdfResponse(res, `falla-${f.id}.pdf`, `Reporte de Falla N° ${f.id}`, (doc) => {
       kv(doc, [['Unidad', f.unidad], ['Implemento', f.implemento], ['Categoría', f.categoria], ['Severidad', f.severidad.toUpperCase()],
         ['Estado', f.estado], ['Fecha reporte', f.fecha], ['Reportado por', f.reportado], ['Fecha cierre', f.fecha_cierre]]);
@@ -1228,7 +1423,10 @@ export function createApp() {
   }));
 
   pdf.get('/fallas', wrap(async (req, res) => {
-    const rows = await db.all(`${FALLAS_SQL} ${req.query.todas ? '' : "WHERE f.estado != 'cerrada'"} ORDER BY f.fecha DESC`);
+    const where = []; const p = [];
+    if (!req.query.todas) where.push("f.estado != 'cerrada'");
+    if (scopeCuartel(req.user)) { where.push('u.cuartel_id = ?'); p.push(scopeCuartel(req.user)); }
+    const rows = await db.all(`${FALLAS_SQL} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY f.fecha DESC`, ...p);
     pdfResponse(res, 'fallas.pdf', req.query.todas ? 'Historial de Fallas' : 'Fallas Activas', (doc) => {
       table(doc, [
         { header: 'N°', key: 'id', width: 30 }, { header: 'Fecha', key: 'fecha', width: 70 }, { header: 'Unidad', key: 'unidad', width: 75 },
@@ -1239,19 +1437,26 @@ export function createApp() {
   }));
 
   pdf.get('/dotacion/:unidadId', wrap(async (req, res) => {
+    await assertUnidadInScope(req.user, req.params.unidadId);
     const u = await unidadOr404(req.params.unidadId);
+    const verEstado = puedeVerEstadoDotacion(req.user);
     const rows = await db.all(`SELECT d.*, p.rut, p.rango, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, p.telefono
-      FROM dotaciones d JOIN personal p ON p.id = d.personal_id WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido`, u.id);
+      FROM dotaciones d JOIN personal p ON p.id = d.personal_id WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido, p.nombre`, u.id);
     pdfResponse(res, `dotacion-${u.codigo || u.id}.pdf`, `Dotación de ${u.nombre}`, (doc) => {
       kv(doc, [['Unidad', u.nombre], ['Cuartel', u.cuartel], ['Estado', u.estado]]);
       table(doc, [
-        { header: 'Turno', key: 'turno', width: 60 }, { header: 'RUT', key: 'rut', width: 75 }, { header: 'Nombre', key: 'persona', width: 130 },
-        { header: 'Rango', key: 'rango', width: 70 }, { header: 'Función', key: 'funcion', width: 95 }, { header: 'Teléfono', key: 'telefono', width: 85 },
+        { header: 'Turno', key: 'turno', width: 55 },
+        { header: 'Bravo', key: 'clave', width: 60 },
+        { header: 'Nombre', key: 'persona', width: 135 },
+        { header: 'Función', key: 'funcion', width: 105 },
+        ...(verEstado ? [{ header: 'Estado', key: 'estado_faena', width: 75 }] : []),
+        { header: 'Teléfono', key: 'telefono', width: 85 },
       ], rows);
     });
   }));
 
   pdf.get('/vestimenta/:personalId', wrap(async (req, res) => {
+    await assertPersonalInScope(req.user, req.params.personalId);
     const p = await db.get('SELECT p.*, c.nombre AS cuartel FROM personal p LEFT JOIN cuarteles c ON c.id = p.cuartel_id WHERE p.id = ?', req.params.personalId);
     if (!p) throw fail(404, 'No encontrado');
     const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ?', p.id);
@@ -1313,7 +1518,10 @@ export function createApp() {
   }));
 
   pdf.get('/unidades', wrap(async (req, res) => {
-    const rows = await db.all(RESOURCES.unidades.list + ' ORDER BY c.nombre, u.nombre');
+    const cid = scopeCuartel(req.user);
+    const rows = cid
+      ? await db.all(`${RESOURCES.unidades.list} WHERE u.cuartel_id = ? ORDER BY c.nombre, u.nombre`, cid)
+      : await db.all(`${RESOURCES.unidades.list} ORDER BY c.nombre, u.nombre`);
     pdfResponse(res, 'unidades.pdf', 'Estado de Unidades', (doc) => {
       table(doc, [
         { header: 'Código', key: 'codigo', width: 60 }, { header: 'Unidad', key: 'nombre', width: 120 }, { header: 'Cuartel', key: 'cuartel', width: 100 },

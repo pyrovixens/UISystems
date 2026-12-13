@@ -61,12 +61,17 @@ export const RESOURCES = {
   dotaciones: {
     alias: 'd',
     table: 'dotaciones',
-    fields: ['unidad_id', 'personal_id', 'turno', 'funcion', 'fecha_inicio', 'fecha_fin'],
-    required: ['unidad_id', 'personal_id'],
-    list: `SELECT d.*, u.nombre AS unidad, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rango
-           FROM dotaciones d JOIN unidades u ON u.id = d.unidad_id JOIN personal p ON p.id = d.personal_id`,
-    order: 'u.nombre, d.turno',
-    filters: { unidad_id: 'd.unidad_id', personal_id: 'd.personal_id' },
+    fields: ['unidad_id', 'personal_id', 'cuartel_id', 'clave', 'turno', 'funcion', 'estado_faena', 'fecha_inicio', 'fecha_fin'],
+    required: ['personal_id'],
+    list: `SELECT d.*, u.nombre AS unidad, COALESCE(c.nombre, cu.nombre) AS cuartel,
+            (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rango, p.telefono
+           FROM dotaciones d
+           LEFT JOIN unidades u ON u.id = d.unidad_id
+           LEFT JOIN cuarteles c ON c.id = d.cuartel_id
+           LEFT JOIN cuarteles cu ON cu.id = u.cuartel_id
+           JOIN personal p ON p.id = d.personal_id`,
+    order: "COALESCE(d.turno, '~'), COALESCE(c.nombre, cu.nombre, '~'), p.nombre, p.apellido",
+    filters: { unidad_id: 'd.unidad_id', personal_id: 'd.personal_id', cuartel_id: 'COALESCE(d.cuartel_id, u.cuartel_id)', turno: 'd.turno', estado_faena: 'd.estado_faena' },
   },
   prendas: {
     alias: 'pr',

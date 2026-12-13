@@ -280,15 +280,20 @@ export async function buildInventarioExcel(rows, { plantilla = false } = {}) {
 // ===================== Importación: Inventario =====================
 export async function planInventarioImport(buffer, filename, opts = {}, userPerms = {}) {
   const rawRows = await parseSpreadsheetBuffer(buffer, filename);
+  const scopedCuartelId = opts.cuartel_id ? Number(opts.cuartel_id) : null;
   const defaultUnidadId = opts.unidad_id ? Number(opts.unidad_id) : null;
   const crearImplementos = opts.crear_implementos !== false && !!userPerms.implementos?.escribir;
-  const crearUnidades = opts.crear_unidades === true && !!userPerms.unidades?.escribir;
+  const crearUnidades = opts.crear_unidades === true && !!userPerms.unidades?.escribir && !scopedCuartelId;
   const modo = opts.modo === 'insertar' ? 'insertar' : 'actualizar';
   const puedeModificar = !!userPerms.inventario?.modificar;
 
-  const unidades = await db.all('SELECT id, codigo, nombre FROM unidades');
+  const unidades = scopedCuartelId
+    ? await db.all('SELECT id, codigo, nombre, cuartel_id FROM unidades WHERE cuartel_id = ?', scopedCuartelId)
+    : await db.all('SELECT id, codigo, nombre, cuartel_id FROM unidades');
   const implementos = await db.all('SELECT id, codigo, nombre, categoria FROM implementos');
-  const invExistente = await db.all("SELECT id, unidad_id, implemento_id, COALESCE(numero_serie, '') AS serie FROM inventario");
+  const invExistente = scopedCuartelId
+    ? await db.all("SELECT inv.id, inv.unidad_id, inv.implemento_id, COALESCE(inv.numero_serie, '') AS serie FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id WHERE u.cuartel_id = ?", scopedCuartelId)
+    : await db.all("SELECT id, unidad_id, implemento_id, COALESCE(numero_serie, '') AS serie FROM inventario");
 
   const uById = new Map(unidades.map((u) => [u.id, u]));
   const uByCod = new Map(unidades.filter((u) => u.codigo).map((u) => [normText(u.codigo), u]));

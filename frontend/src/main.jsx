@@ -89,7 +89,7 @@ function Login() {
           <MiningIcon size={46} />
           <h1>IUP <span>Sistema</span></h1>
         </div>
-        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Gestión Operativa e Inventarios</p>
+        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Sistema de Gestion Posturas</p>
         {razon && !err && (
           <div className={razon.cls === 'warn' ? 'error' : 'info-banner'} style={{ fontSize: '0.82rem' }}>{razon.msg}</div>
         )}
@@ -125,7 +125,7 @@ function Login() {
 }
 
 function Layout() {
-  const { user, logout, can, idleWarning, keepAlive, clavePorDefecto, setClavePorDefecto } = useAuth();
+  const { user, logout, can, idleWarning, idleTotalWarn, keepingAlive, keepAlive, clavePorDefecto, setClavePorDefecto } = useAuth();
   const { resolved, toggleMode } = useTheme();
   const loc = useLocation();
   const isSup = can('revisiones', 'modificar');
@@ -165,9 +165,9 @@ function Layout() {
   }, [showNotifs]);
 
   useEffect(() => {
-    const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => {});
-    const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => {});
-    const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then(setNotifs).catch(() => {});
+    const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => { });
+    const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => { });
+    const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then(setNotifs).catch(() => { });
     loadFallas(true);
     loadRevs(true);
     loadNotifs(true);
@@ -187,7 +187,7 @@ function Layout() {
 
   const marcarUnaLeida = async (id) => {
     setLeavingIds((s) => new Set(s).add(id));
-    api(`/notificaciones/${id}/leer`, { method: 'PUT' }).catch(() => {});
+    api(`/notificaciones/${id}/leer`, { method: 'PUT' }).catch(() => { });
     setTimeout(() => {
       setNotifs((s) => ({
         no_leidas: Math.max(0, s.no_leidas - 1),
@@ -202,7 +202,7 @@ function Layout() {
     const ids = unreadNotifs.map((x) => x.id);
     if (!ids.length) return;
     setLeavingIds((s) => new Set([...s, ...ids]));
-    api('/notificaciones/leer-todas', { method: 'PUT' }).catch(() => {});
+    api('/notificaciones/leer-todas', { method: 'PUT' }).catch(() => { });
     setTimeout(() => {
       setNotifs((s) => ({ no_leidas: 0, items: s.items.map((x) => ({ ...x, leida: 1 })) }));
       setLeavingIds(new Set());
@@ -210,11 +210,14 @@ function Layout() {
     }, 300);
   };
 
-  const visible = (mod) => !mod || can(mod, 'leer');
+  const visible = (mod, to) => {
+    if (to === '/implementos' && user?.cuartel_restringido) return false;
+    return !mod || can(mod, 'leer');
+  };
   const hasRama = (ramaId) => !Array.isArray(user?.ramas) || user.ramas.includes(ramaId);
   const visibleGroups = MENU
     .filter(([ramaId]) => hasRama(ramaId))
-    .map(([ramaId, group, items]) => [ramaId, group, items.filter(([, , mod]) => visible(mod))])
+    .map(([ramaId, group, items]) => [ramaId, group, items.filter(([to, , mod]) => visible(mod, to))])
     .filter(([, , items]) => items.length > 0);
   const visibleRoutes = visibleGroups.flatMap(([, , items]) => items);
   const hasRoot = visibleRoutes.some(([to]) => to === '/');
@@ -287,6 +290,9 @@ function Layout() {
                 </div>
               )}
             </div>
+            {user?.cuartel_restringido && user?.cuartel && (
+              <span className="badge b-en_revision" title="Tu cuenta está asignada exclusivamente a este cuartel">🏢 {user.cuartel}</span>
+            )}
             <NavLink to="/perfil" className="topbar-user">👤 {user.nombre || user.username} <span className="muted rol-tag">· {user.rol}</span></NavLink>
             <button className="btn sm" onClick={logout}>Salir</button>
           </div>
@@ -308,17 +314,39 @@ function Layout() {
         </div>
       </div>
       {showTheme && <PersonalizarModal onClose={() => setShowTheme(false)} />}
-      {idleWarning !== null && (
-        <Modal title="⏱️ Sesión próxima a cerrarse por inactividad" small onClose={keepAlive}
-          footer={<>
-            <button className="btn" onClick={() => logout('manual')}>Cerrar sesión</button>
-            <button className="btn primary" onClick={keepAlive}>Seguir conectado</button>
-          </>}>
-          <p style={{ margin: 0 }}>
-            Por protocolo de seguridad, tu sesión se cerrará automáticamente en <b>{idleWarning} segundo{idleWarning === 1 ? '' : 's'}</b> si no confirmas actividad.
-          </p>
-        </Modal>
-      )}
+      {idleWarning !== null && (() => {
+        const mins = Math.floor(idleWarning / 60);
+        const secs = String(idleWarning % 60).padStart(2, '0');
+        const pct = Math.max(0, Math.min(100, Math.round((idleWarning / Math.max(1, idleTotalWarn)) * 100)));
+        const urgent = idleWarning <= 20;
+        return (
+          <div className="idle-overlay" role="alertdialog" aria-modal="true" aria-labelledby="idle-title">
+            <div className={`idle-card${urgent ? ' urgent' : ''}`}>
+              <div className="idle-head">
+                <span className="idle-icon" aria-hidden="true">⏱️</span>
+                <div>
+                  <h2 id="idle-title">Tu sesión se cerrará por inactividad</h2>
+                  <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
+                    Si sigues trabajando en el sistema, presiona el botón para continuar.
+                  </p>
+                </div>
+              </div>
+              <div className="idle-timer-box">
+                <div className={`idle-clock${urgent ? ' urgent' : ''}`}>{mins}:{secs}</div>
+                <div className="idle-bar-track">
+                  <div className={`idle-bar-fill${urgent ? ' urgent' : ''}`} style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+              <div className="idle-actions">
+                <button type="button" className="btn" disabled={keepingAlive} onClick={() => logout('manual')}>Cerrar sesión</button>
+                <button type="button" className="btn primary" autoFocus disabled={keepingAlive} onClick={keepAlive}>
+                  {keepingAlive ? 'Manteniendo…' : '✓ Mantener sesión abierta'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

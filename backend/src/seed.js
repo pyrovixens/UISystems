@@ -10,8 +10,8 @@ const R = { leer: 1, escribir: 0, modificar: 0, borrar: 0 };
 export async function seed({ demo = true } = {}) {
   await initDb();
   await tx(async () => {
-    const addRol = async (nombre, descripcion, perms, sistema = 0) => {
-      const id = (await db.run('INSERT INTO roles (nombre, descripcion, sistema) VALUES (?,?,?)', nombre, descripcion, sistema)).lastInsertRowid;
+    const addRol = async (nombre, descripcion, perms, sistema = 0, accesoGlobal = 0) => {
+      const id = (await db.run('INSERT INTO roles (nombre, descripcion, sistema, acceso_global) VALUES (?,?,?,?)', nombre, descripcion, sistema, accesoGlobal)).lastInsertRowid;
       for (const m of MODULOS) {
         const p = perms(m) || {};
         await db.run('INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?,?,?,?,?,?)',
@@ -19,9 +19,9 @@ export async function seed({ demo = true } = {}) {
       }
       return id;
     };
-    const admin = await addRol('Administrador', 'Acceso total al sistema', () => ALL, 1);
+    const admin = await addRol('Administrador', 'Acceso total al sistema', () => ALL, 1, 1);
     await addRol('Supervisor', 'Revisión de escalamientos, fallas, chequeos e inventarios',
-      (m) => (['usuarios', 'roles', 'auditoria'].includes(m) ? R : ALL));
+      (m) => (['usuarios', 'roles', 'auditoria'].includes(m) ? R : ALL), 0, 1);
     await addRol('Líder de Postura', 'Chequeos, cuadraturas, ingresos de inventario y reporte de fallas (escala a Supervisor)',
       (m) => (['inventario', 'implementos', 'chequeos', 'fallas', 'prendas', 'vestimenta'].includes(m) ? RW
         : ['usuarios', 'roles', 'auditoria', 'reglas', 'revisiones'].includes(m) ? null : R));

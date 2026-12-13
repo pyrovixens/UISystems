@@ -160,6 +160,13 @@ export function GestionarFallaModal({ falla, onClose, onSaved }) {
   );
 }
 
+const ESTADOS_CHK = [
+  { v: 'ok', lbl: 'OK', cls: 'st-ok' },
+  { v: 'regular', lbl: 'Reg', cls: 'st-reg' },
+  { v: 'danado', lbl: 'Dañ', cls: 'st-err' },
+  { v: 'faltante', lbl: 'Falt', cls: 'st-err' },
+];
+
 export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone }) {
   const { toast } = useUi();
   const unidades = useOptions('unidades', (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
@@ -167,6 +174,9 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
   const [items, setItems] = useState([]);
   const [orden, setOrden] = useState('ubicacion'); // ubicacion | implemento | categoria
   const [agruparCaj, setAgruparCaj] = useState(true);
+  const [filtroVista, setFiltroVista] = useState('todos'); // todos | pendientes | novedades
+  const [buscar, setBuscar] = useState('');
+  const [expanded, setExpanded] = useState({});
   const [obs, setObs] = useState('');
   const [actualizar, setActualizar] = useState(tipo === 'cuadratura');
   const [actualizarUb, setActualizarUb] = useState(true);
@@ -174,41 +184,89 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    setExpanded({});
+    setBuscar('');
+    setFiltroVista('todos');
     if (!unidad) return setItems([]);
     api(`/inventario?unidad_id=${unidad}`).then((rows) => setItems(rows.map((r) => ({
       inventario_id: r.id, implemento: r.implemento, categoria: r.categoria, esperada: r.cantidad_esperada,
       cantidad_contada: tipo === 'cuadratura' ? '' : r.cantidad_actual, estado: 'ok', observacion: '',
       ubicacion_anterior: r.ubicacion || '', ubicacion: r.ubicacion || '',
+      verificado: false,
     }))));
   }, [unidad, tipo]);
 
-  const updById = (invId, k, v) => setItems((s) => s.map((x) => (x.inventario_id === invId ? { ...x, [k]: v } : x)));
+  const updById = (invId, k, v, autoCheck = false) => setItems((s) => s.map((x) => {
+    if (x.inventario_id !== invId) return x;
+    const next = { ...x, [k]: v };
+    if (autoCheck) {
+      next.verificado = true;
+      if (k === 'estado' && next.cantidad_contada === '') next.cantidad_contada = next.esperada;
+    }
+    return next;
+  }));
+
+  const toggleVerificado = (invId) => setItems((s) => s.map((x) => {
+    if (x.inventario_id !== invId) return x;
+    const nextCheck = !x.verificado;
+    const nextQty = nextCheck && x.cantidad_contada === '' ? x.esperada : x.cantidad_contada;
+    return { ...x, verificado: nextCheck, cantidad_contada: nextQty };
+  }));
+
   const stepQtyById = (invId, delta) => setItems((s) => s.map((x) => {
     if (x.inventario_id !== invId) return x;
     const cur = x.cantidad_contada === '' ? x.esperada : Number(x.cantidad_contada);
-    return { ...x, cantidad_contada: String(Math.max(0, (Number.isNaN(cur) ? 0 : cur) + delta)) };
+    const val = Math.max(0, (Number.isNaN(cur) ? 0 : cur) + delta);
+    return { ...x, cantidad_contada: String(val), verificado: true };
   }));
-  const marcarTodoOk = () => setItems((s) => s.map((x) => ({ ...x, cantidad_contada: x.esperada, estado: 'ok' })));
+
+  const marcarTodoOk = () => setItems((s) => s.map((x) => ({ ...x, cantidad_contada: x.esperada, estado: 'ok', verificado: true })));
+  const desmarcarTodo = () => setItems((s) => s.map((x) => ({ ...x, verificado: false })));
+  const marcarGrupoOk = (grpName) => setItems((s) => s.map((x) => (
+    (x.ubicacion_anterior || 'Sin cajonera asignada') === grpName
+      ? { ...x, cantidad_contada: x.esperada, estado: 'ok', verificado: true }
+      : x
+  )));
+  const toggleExpand = (invId) => setExpanded((e) => ({ ...e, [invId]: !e[invId] }));
 
   const cajonerasSugeridas = [...new Set(items.map((x) => (x.ubicacion || x.ubicacion_anterior || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
 
-  const orderedItems = [...items].sort((a, b) => {
-    if (orden === 'ubicacion') {
-      const ua = (a.ubicacion_anterior || '~~~').toLowerCase();
-      const ub = (b.ubicacion_anterior || '~~~').toLowerCase();
-      const cmp = ua.localeCompare(ub, 'es', { numeric: true });
-      if (cmp !== 0) return cmp;
-    } else if (orden === 'categoria') {
-      const cmp = String(a.categoria || '').localeCompare(String(b.categoria || ''), 'es');
-      if (cmp !== 0) return cmp;
-    }
-    return String(a.implemento).localeCompare(String(b.implemento), 'es', { numeric: true });
-  });
+  const qNorm = buscar.trim().toLowerCase();
+  const isNovedad = (it) => {
+    const dif = it.cantidad_contada === '' ? 0 : Number(it.cantidad_contada) - it.esperada;
+    return it.estado !== 'ok' || dif !== 0;
+  };
 
+  const orderedItems = [...items]
+    .filter((it) => {
+      if (filtroVista === 'pendientes' && it.verificado) return false;
+      if (filtroVista === 'novedades' && !isNovedad(it)) return false;
+      if (qNorm) {
+        const hay = `${it.implemento} ${it.categoria || ''} ${it.ubicacion || ''} ${it.ubicacion_anterior || ''}`.toLowerCase();
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (orden === 'ubicacion') {
+        const ua = (a.ubicacion_anterior || '~~~').toLowerCase();
+        const ub = (b.ubicacion_anterior || '~~~').toLowerCase();
+        const cmp = ua.localeCompare(ub, 'es', { numeric: true });
+        if (cmp !== 0) return cmp;
+      } else if (orden === 'categoria') {
+        const cmp = String(a.categoria || '').localeCompare(String(b.categoria || ''), 'es');
+        if (cmp !== 0) return cmp;
+      }
+      return String(a.implemento).localeCompare(String(b.implemento), 'es', { numeric: true });
+    });
+
+  const verificadosCount = items.filter((x) => x.verificado).length;
+  const novedadesCount = items.filter(isNovedad).length;
   const cambiosUbCount = items.filter((x) => (x.ubicacion || '').trim() !== (x.ubicacion_anterior || '').trim()).length;
+  const pct = items.length ? Math.round((verificadosCount / items.length) * 100) : 0;
 
   const submit = async () => {
-    if (tipo === 'cuadratura' && items.some((i) => i.cantidad_contada === '')) return setErr('Ingrese la cantidad contada de todos los ítems.');
+    if (tipo === 'cuadratura' && items.some((i) => i.cantidad_contada === '')) return setErr('Ingrese la cantidad contada de todos los ítems (o marque cada casilla).');
     setSaving(true); setErr('');
     try {
       const r = await api('/chequeos', {
@@ -235,106 +293,212 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
   let lastGroup = null;
 
   return (
-    <Modal title={tipo === 'cuadratura' ? 'Nueva cuadratura de inventario' : 'Nueva revisión / chequeo'} onClose={onClose}
-      footer={<><button className="btn" onClick={onClose}>Cancelar</button>
-        <button className="btn primary" disabled={!unidad || !items.length || saving} onClick={submit}>{saving ? 'Registrando…' : 'Registrar'}</button></>}>
+    <Modal
+      large
+      title={tipo === 'cuadratura' ? 'Nueva cuadratura de inventario' : 'Nuevo chequeo de material'}
+      onClose={onClose}
+      footer={(
+        <>
+          {!!items.length && (
+            <span className="chk-foot-stat">
+              ✓ {verificadosCount}/{items.length} revisados{novedadesCount > 0 ? ` · ${novedadesCount} nov.` : ''}
+            </span>
+          )}
+          <button className="btn" onClick={onClose}>Cancelar</button>
+          <button className="btn primary" disabled={!unidad || !items.length || saving} onClick={submit}>
+            {saving ? 'Registrando…' : 'Registrar'}
+          </button>
+        </>
+      )}
+    >
       {err && <div className="error">{err}</div>}
-      <div className="form-grid">
-        <div><label>Unidad *</label>
-          <select value={unidad} onChange={(e) => setUnidad(e.target.value)}>
-            <option value="">— Seleccionar —</option>{unidades.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
-          </select></div>
+      <div className="chk-top-grid">
         <div>
-          <label>Ordenar ítems por</label>
+          <label>Unidad *</label>
+          <select value={unidad} onChange={(e) => setUnidad(e.target.value)}>
+            <option value="">— Seleccionar —</option>
+            {unidades.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
+          </select>
+        </div>
+        <div>
+          <label>Ordenar por</label>
           <select value={orden} onChange={(e) => setOrden(e.target.value)}>
             <option value="ubicacion">Cajonera / Ubicación</option>
             <option value="implemento">Implemento (A-Z)</option>
             <option value="categoria">Categoría</option>
           </select>
         </div>
-        <div className="full" style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-          <label style={{ fontWeight: 400, display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: 0 }}>
-            <input type="checkbox" checked={actualizar} onChange={(e) => setActualizar(e.target.checked)} /> Actualizar cantidades en inventario
-          </label>
-          <label style={{ fontWeight: 400, display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: 0 }}>
-            <input type="checkbox" checked={actualizarUb} onChange={(e) => setActualizarUb(e.target.checked)} /> Actualizar nueva cajonera si cambia de lugar
-          </label>
-          {orden === 'ubicacion' && (
-            <label style={{ fontWeight: 400, display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: 0 }}>
-              <input type="checkbox" checked={agruparCaj} onChange={(e) => setAgruparCaj(e.target.checked)} /> Agrupar por cajonera
-            </label>
-          )}
-        </div>
+        {!!items.length && (
+          <div>
+            <label>Filtrar ítem</label>
+            <div className="search-wrap" style={{ width: '100%', minWidth: 0 }}>
+              <input placeholder="Buscar implemento o cajonera…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+              {buscar && <button type="button" className="input-clear" onClick={() => setBuscar('')} aria-label="Limpiar">×</button>}
+            </div>
+          </div>
+        )}
       </div>
+
+      <div className="chk-opts-bar">
+        <label className="chk-opt">
+          <input type="checkbox" checked={actualizar} onChange={(e) => setActualizar(e.target.checked)} />
+          <span>Actualizar inventario</span>
+        </label>
+        <label className="chk-opt">
+          <input type="checkbox" checked={actualizarUb} onChange={(e) => setActualizarUb(e.target.checked)} />
+          <span>Actualizar cajonera</span>
+        </label>
+        {orden === 'ubicacion' && (
+          <label className="chk-opt">
+            <input type="checkbox" checked={agruparCaj} onChange={(e) => setAgruparCaj(e.target.checked)} />
+            <span>Agrupar por cajonera</span>
+          </label>
+        )}
+      </div>
+
       {!!items.length && (
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, gap: 8, flexWrap: 'wrap' }}>
-          <span className="muted" style={{ fontSize: '0.8rem' }}>
-            {tipo === 'cuadratura' ? 'Cuente físicamente cada implemento y verifique su cajonera.' : 'Verifique estado y cajonera de cada implemento.'}
-            {cambiosUbCount > 0 && <> · <b style={{ color: 'var(--info)' }}>{cambiosUbCount} cambio(s) de cajonera</b></>}
-          </span>
-          <button type="button" className="btn sm" onClick={marcarTodoOk}>Completar todo conforme</button>
+        <div className="chk-toolbar">
+          <div className="chk-prog-wrap">
+            <div className="chk-prog-meta">
+              <b>✓ {verificadosCount}/{items.length}</b>
+              <span className="muted">({pct}%)</span>
+              {novedadesCount > 0 && <span className="chk-pill warn">{novedadesCount} nov.</span>}
+              {cambiosUbCount > 0 && <span className="chk-pill info">{cambiosUbCount} caj.</span>}
+            </div>
+            <div className="chk-prog-track"><div className="chk-prog-fill" style={{ width: `${pct}%` }} /></div>
+          </div>
+          <div className="chk-toolbar-btns">
+            <div className="chk-seg">
+              <button type="button" className={filtroVista === 'todos' ? 'active' : ''} onClick={() => setFiltroVista('todos')}>Todos</button>
+              <button type="button" className={filtroVista === 'pendientes' ? 'active' : ''} onClick={() => setFiltroVista('pendientes')}>Pend. ({items.length - verificadosCount})</button>
+              <button type="button" className={filtroVista === 'novedades' ? 'active' : ''} onClick={() => setFiltroVista('novedades')}>Nov. ({novedadesCount})</button>
+            </div>
+            <button type="button" className="btn sm primary" onClick={marcarTodoOk}>✓ Todo OK</button>
+            {verificadosCount > 0 && <button type="button" className="btn sm" onClick={desmarcarTodo}>Limpiar</button>}
+          </div>
         </div>
       )}
+
       <datalist id="cajoneras-list">
         {cajonerasSugeridas.map((c) => <option key={c} value={c} />)}
       </datalist>
+
       {!!items.length && (
-        <div className="table-wrap" style={{ marginTop: 8 }}>
-          <table className="responsive">
-            <thead><tr><th>Cajonera / Ubic.</th><th>Implemento</th><th>Esp.</th><th>Contado</th><th>Estado</th><th>Obs.</th></tr></thead>
-            <tbody>{orderedItems.map((it) => {
-              const dif = it.cantidad_contada === '' ? null : Number(it.cantidad_contada) - it.esperada;
-              const cambioUb = (it.ubicacion || '').trim() !== (it.ubicacion_anterior || '').trim();
-              const grpName = it.ubicacion_anterior || 'Sin cajonera asignada';
-              const showGrp = orden === 'ubicacion' && agruparCaj && grpName !== lastGroup;
-              if (showGrp) lastGroup = grpName;
-              return (
-                <Fragment key={it.inventario_id}>
-                  {showGrp && (
-                    <tr style={{ background: 'var(--panel-2)' }}>
-                      <td colSpan={6} style={{ fontWeight: 700, fontSize: '0.78rem', color: 'var(--texto-2)', padding: '0.35rem 0.65rem' }}>
-                        📦 {grpName}
-                      </td>
-                    </tr>
-                  )}
-                  <tr>
-                    <td data-label="Cajonera / Ubic." style={{ minWidth: 130 }}>
-                      <input
-                        list="cajoneras-list"
-                        placeholder="Ej: Cajonera 1"
-                        value={it.ubicacion}
-                        onChange={(e) => updById(it.inventario_id, 'ubicacion', e.target.value)}
-                      />
-                      {cambioUb && (
-                        <div style={{ color: 'var(--info)', fontSize: '0.72rem', marginTop: 2 }}>
-                          Antes: {it.ubicacion_anterior || 'Sin asignar'}
-                        </div>
-                      )}
-                    </td>
-                    <td data-label="Implemento"><div><b>{it.implemento}</b><div className="muted" style={{ fontSize: '0.75rem' }}>{it.categoria}</div></div></td>
-                    <td data-label="Esperado">{it.esperada}</td>
-                    <td data-label="Contado">
-                      <div>
-                        <div className="stepper">
-                          <button type="button" onClick={() => stepQtyById(it.inventario_id, -1)} aria-label="Restar 1">−</button>
-                          <input type="number" inputMode="numeric" min="0" value={it.cantidad_contada} onChange={(e) => updById(it.inventario_id, 'cantidad_contada', e.target.value)} />
-                          <button type="button" onClick={() => stepQtyById(it.inventario_id, 1)} aria-label="Sumar 1">+</button>
-                        </div>
-                        {dif ? <div style={{ color: 'var(--danger)', fontSize: '0.75rem', marginTop: 2 }}>{dif > 0 ? '+' : ''}{dif}</div> : null}
+        <div className="chk-list">
+          {!orderedItems.length && (
+            <div className="chk-empty muted">No hay ítems que coincidan con el filtro actual.</div>
+          )}
+          {orderedItems.map((it) => {
+            const dif = it.cantidad_contada === '' ? null : Number(it.cantidad_contada) - it.esperada;
+            const cambioUb = (it.ubicacion || '').trim() !== (it.ubicacion_anterior || '').trim();
+            const grpName = it.ubicacion_anterior || 'Sin cajonera asignada';
+            const showGrp = orden === 'ubicacion' && agruparCaj && grpName !== lastGroup;
+            if (showGrp) lastGroup = grpName;
+            const grpItems = showGrp ? items.filter((x) => (x.ubicacion_anterior || 'Sin cajonera asignada') === grpName) : null;
+            const grpDone = grpItems ? grpItems.filter((x) => x.verificado).length : 0;
+            const isOpen = !!expanded[it.inventario_id];
+            const hasExtra = Boolean(it.observacion?.trim() || cambioUb);
+            const rowTone = it.estado === 'danado' || it.estado === 'faltante' || (dif != null && dif < 0)
+              ? 'err'
+              : it.estado === 'regular' || (dif != null && dif > 0)
+                ? 'warn'
+                : it.verificado ? 'done' : '';
+
+            return (
+              <Fragment key={it.inventario_id}>
+                {showGrp && (
+                  <div className="chk-group-head">
+                    <span>📦 {grpName} <small className="muted">({grpDone}/{grpItems.length})</small></span>
+                    <button type="button" className="chk-grp-btn" onClick={() => marcarGrupoOk(grpName)}>✓ Grupo OK</button>
+                  </div>
+                )}
+                <div className={`chk-item ${rowTone}`}>
+                  <div className="chk-row">
+                    <label className="chk-check" title={it.verificado ? 'Revisado' : 'Marcar como revisado'}>
+                      <input type="checkbox" checked={!!it.verificado} onChange={() => toggleVerificado(it.inventario_id)} />
+                    </label>
+                    <div className="chk-info" onClick={() => toggleVerificado(it.inventario_id)}>
+                      <div className="chk-name">{it.implemento}</div>
+                      <div className="chk-sub">
+                        <span>{it.categoria}</span>
+                        {(!agruparCaj || orden !== 'ubicacion' || cambioUb) && (
+                          <span className={cambioUb ? 'chk-ub-chg' : ''}>· 📍 {it.ubicacion || 'Sin caj.'}</span>
+                        )}
+                        {it.observacion?.trim() && <span className="chk-obs-tag">· 💬 {it.observacion.trim()}</span>}
                       </div>
-                    </td>
-                    <td data-label="Estado"><select value={it.estado} onChange={(e) => updById(it.inventario_id, 'estado', e.target.value)}>
-                      <option value="ok">OK</option><option value="regular">Regular</option><option value="danado">Dañado</option><option value="faltante">Faltante</option></select></td>
-                    <td data-label="Obs."><input value={it.observacion} onChange={(e) => updById(it.inventario_id, 'observacion', e.target.value)} /></td>
-                  </tr>
-                </Fragment>
-              );
-            })}</tbody>
-          </table>
+                    </div>
+                    <div className="chk-controls">
+                      <div className="chk-qty">
+                        <button type="button" onClick={() => stepQtyById(it.inventario_id, -1)} aria-label="Restar 1">−</button>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min="0"
+                          placeholder={String(it.esperada)}
+                          value={it.cantidad_contada}
+                          onChange={(e) => updById(it.inventario_id, 'cantidad_contada', e.target.value, e.target.value !== '')}
+                        />
+                        <button type="button" onClick={() => stepQtyById(it.inventario_id, 1)} aria-label="Sumar 1">+</button>
+                        <span className="chk-exp" title="Cantidad esperada">/{it.esperada}</span>
+                        {dif ? <span className={`chk-dif ${dif < 0 ? 'neg' : 'pos'}`}>{dif > 0 ? '+' : ''}{dif}</span> : null}
+                      </div>
+                      <div className="chk-status" role="group" aria-label="Estado">
+                        {ESTADOS_CHK.map((st) => (
+                          <button
+                            key={st.v}
+                            type="button"
+                            className={`${st.cls}${it.estado === st.v ? ' active' : ''}`}
+                            onClick={() => updById(it.inventario_id, 'estado', st.v, true)}
+                          >
+                            {st.lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        className={`chk-more-btn${isOpen ? ' open' : ''}${hasExtra ? ' has-data' : ''}`}
+                        onClick={() => toggleExpand(it.inventario_id)}
+                        title="Cajonera / Observación"
+                        aria-label="Editar cajonera u observación"
+                      >
+                        ✎
+                      </button>
+                    </div>
+                  </div>
+                  {isOpen && (
+                    <div className="chk-drawer">
+                      <div>
+                        <label>Cajonera / Ubicación {cambioUb && <span className="chk-ub-chg">(Antes: {it.ubicacion_anterior || 'Sin asignar'})</span>}</label>
+                        <input
+                          list="cajoneras-list"
+                          placeholder="Ej: Cajonera 1"
+                          value={it.ubicacion}
+                          onChange={(e) => updById(it.inventario_id, 'ubicacion', e.target.value)}
+                        />
+                      </div>
+                      <div>
+                        <label>Observación del ítem</label>
+                        <input
+                          placeholder="Detalle, faltante o desperfecto…"
+                          value={it.observacion}
+                          onChange={(e) => updById(it.inventario_id, 'observacion', e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       )}
-      {unidad && !items.length && <p className="muted">La unidad no tiene inventario registrado.</p>}
-      <div style={{ marginTop: 10 }}><label>Observaciones generales</label><textarea value={obs} onChange={(e) => setObs(e.target.value)} /></div>
+
+      {unidad && !items.length && <p className="muted" style={{ marginTop: 8 }}>La unidad no tiene inventario registrado.</p>}
+
+      <div className="chk-obs-gen">
+        <label>Observaciones generales (opcional)</label>
+        <input placeholder="Resumen general del turno o novedades…" value={obs} onChange={(e) => setObs(e.target.value)} />
+      </div>
     </Modal>
   );
 }

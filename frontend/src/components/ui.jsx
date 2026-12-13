@@ -64,7 +64,11 @@ export function UiProvider({ children }) {
 
 export const useUi = () => useContext(UiCtx);
 
-export const Badge = ({ v }) => (v == null || v === '' ? <span className="muted">-</span> : <span className={`badge b-${v}`}>{String(v).replaceAll('_', ' ')}</span>);
+export const Badge = ({ v }) => {
+  if (v == null || v === '') return <span className="muted">-</span>;
+  const cls = String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, '_');
+  return <span className={`badge b-${cls}`}>{String(v).replaceAll('_', ' ')}</span>;
+};
 
 export function SearchInput({ value, onChange, placeholder = 'Buscar…' }) {
   return (
@@ -77,15 +81,16 @@ export function SearchInput({ value, onChange, placeholder = 'Buscar…' }) {
   );
 }
 
-export function Modal({ title, onClose, children, footer, small }) {
+export function Modal({ title, onClose, children, footer, small, large }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+  const cls = `modal${small ? ' sm' : large ? ' lg' : ''}`;
   return (
     <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal${small ? ' sm' : ''}`}>
+      <div className={cls}>
         <div className="modal-head">
           <h2>{title}</h2>
           <button type="button" className="icon-close" onClick={onClose} title="Cerrar" aria-label="Cerrar ventana">×</button>
@@ -108,15 +113,179 @@ export function useOptions(resource, labelFn) {
   return opts;
 }
 
+const normSearch = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+export function SearchSelect({ options = [], value, onChange, placeholder = 'Escribir o seleccionar…', emptyLabel = '— Sin asignar —', required = false }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [hi, setHi] = useState(0);
+  const wrapRef = useRef(null);
+
+  const selected = options.find((o) => String(o.value) === String(value ?? ''));
+
+  useEffect(() => {
+    if (!open) setQuery(selected ? selected.label : '');
+  }, [selected, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  const qNorm = normSearch(query);
+  const filtered = qNorm
+    ? options.filter((o) => normSearch(o.label).includes(qNorm))
+    : options;
+
+  const choose = (val, lbl = '') => {
+    onChange(val);
+    setQuery(lbl);
+    setOpen(false);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape' && open) {
+      e.stopPropagation();
+      setOpen(false);
+      setQuery(selected ? selected.label : '');
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) { setOpen(true); setHi(0); }
+      else setHi((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHi((i) => Math.max(0, i - 1));
+    } else if (e.key === 'Enter' && open) {
+      e.preventDefault();
+      if (filtered[hi]) choose(filtered[hi].value, filtered[hi].label);
+      else if (filtered[0]) choose(filtered[0].value, filtered[0].label);
+    }
+  };
+
+  const onBlurCommit = () => {
+    setTimeout(() => {
+      if (wrapRef.current?.contains(document.activeElement)) return;
+      if (!query.trim()) {
+        if (value !== '' && value != null) onChange('');
+      } else {
+        const exact = options.find((o) => normSearch(o.label) === normSearch(query));
+        if (exact) onChange(exact.value);
+        else setQuery(selected ? selected.label : '');
+      }
+      setOpen(false);
+    }, 120);
+  };
+
+  return (
+    <div className="combo-wrap" ref={wrapRef}>
+      <input
+        type="text"
+        value={query}
+        placeholder={placeholder}
+        autoComplete="off"
+        onFocus={() => { setOpen(true); setHi(0); setQuery(''); }}
+        onChange={(e) => { setQuery(e.target.value); setOpen(true); setHi(0); }}
+        onKeyDown={onKeyDown}
+        onBlur={onBlurCommit}
+      />
+      {(value !== '' && value != null) || query ? (
+        <button
+          type="button"
+          className="combo-btn"
+          title="Limpiar"
+          aria-label="Limpiar selección"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { choose('', ''); }}
+        >
+          ×
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="combo-btn"
+          title="Mostrar opciones"
+          aria-label="Mostrar opciones"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => { setOpen((v) => !v); setHi(0); }}
+        >
+          ▾
+        </button>
+      )}
+      {required && (
+        <input
+          tabIndex={-1}
+          aria-hidden="true"
+          required
+          value={value ?? ''}
+          onChange={() => {}}
+          className="combo-hidden-req"
+        />
+      )}
+      {open && (
+        <div className="combo-menu" role="listbox">
+          {!required && (
+            <button
+              type="button"
+              className={`combo-item muted${!value ? ' active' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => choose('', '')}
+            >
+              {emptyLabel}
+            </button>
+          )}
+          {filtered.map((o, idx) => (
+            <button
+              key={o.value}
+              type="button"
+              className={`combo-item${String(o.value) === String(value ?? '') ? ' active' : ''}${idx === hi ? ' hi' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => setHi(idx)}
+              onClick={() => choose(o.value, o.label)}
+            >
+              {o.label}
+            </button>
+          ))}
+          {!filtered.length && <div className="combo-empty">Sin coincidencias para "{query}"</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Field({ f, value, onChange }) {
   const opts = useOptions(f.optionsFrom?.resource, f.optionsFrom?.label || ((r) => r.nombre));
   const options = f.options || opts;
-  const common = { value: value ?? '', onChange: (e) => onChange(f.type === 'checkbox' ? (e.target.checked ? 1 : 0) : e.target.value), required: f.required };
+  const listId = f.suggestions ? `dl-${f.name}` : undefined;
+  const common = {
+    value: value ?? '',
+    placeholder: f.placeholder,
+    list: listId,
+    onChange: (e) => onChange(f.type === 'checkbox' ? (e.target.checked ? 1 : 0) : e.target.value),
+    required: f.required,
+  };
   let input;
-  if (f.type === 'select' || f.optionsFrom) {
+  if (f.optionsFrom || f.searchable) {
+    const normOpts = options.map((o) => (typeof o === 'string' ? { value: o, label: o.replaceAll('_', ' ') } : o));
+    input = (
+      <SearchSelect
+        options={normOpts}
+        value={value}
+        onChange={onChange}
+        placeholder={f.placeholder || 'Escribir para buscar o elegir…'}
+        emptyLabel={f.emptyLabel || '— Seleccionar —'}
+        required={!!f.required}
+      />
+    );
+  } else if (f.type === 'select') {
     input = (
       <select {...common}>
-        <option value="">— Seleccionar —</option>
+        <option value="">{f.emptyLabel || '— Seleccionar —'}</option>
         {options.map((o) => (typeof o === 'string'
           ? <option key={o} value={o}>{o.replaceAll('_', ' ')}</option>
           : <option key={o.value} value={o.value}>{o.label}</option>))}
@@ -124,7 +293,18 @@ function Field({ f, value, onChange }) {
     );
   } else if (f.type === 'textarea') input = <textarea {...common} />;
   else if (f.type === 'checkbox') input = <input type="checkbox" checked={!!value} onChange={common.onChange} />;
-  else input = <input type={f.type || 'text'} {...common} />;
+  else {
+    input = (
+      <>
+        <input type={f.type || 'text'} {...common} />
+        {listId && (
+          <datalist id={listId}>
+            {f.suggestions.map((s) => <option key={s} value={s} />)}
+          </datalist>
+        )}
+      </>
+    );
+  }
   return <div className={f.type === 'textarea' ? 'full' : ''}><label>{f.label}{f.required && ' *'}</label>{input}</div>;
 }
 

@@ -8,7 +8,7 @@ import { useAuth } from '../auth.jsx';
 
 const ESTADOS_UNIDAD = ['operativa', 'con_observaciones', 'fuera_de_servicio'];
 const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
-const nombrePersona = (r) => `${r.apellido || ''} ${r.nombre}`.trim();
+const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
 
 export function Cuarteles() {
   return <CrudPage resource="cuarteles" title="Cuarteles"
@@ -135,19 +135,53 @@ export function Personal() {
       { name: 'telefono', label: 'Teléfono' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'activo', label: 'Activo', type: 'checkbox' }]} />;
 }
 
+const ESTADOS_FAENA = ['En turno', 'Fuera de Faena', 'Vacaciones', 'Licencia'];
+const TURNOS_OPT = ['Turno A', 'Turno B'];
+const FUNCIONES_OPT = ['Brigadista', 'Brigadista Maquinista', 'Brigadista Paramédico', 'Supervisor'];
+
 export function Dotaciones() {
-  const { can } = useAuth();
-  return <CrudPage resource="dotaciones" title="Dotaciones"
-    filters={[{ name: 'unidad_id', label: 'Unidad', optionsFrom: { resource: 'unidades' } }]}
-    columns={[
-      { key: 'unidad', label: 'Unidad', render: (r) => (can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad) },
-      { key: 'turno', label: 'Turno' }, { key: 'persona', label: 'Personal' },
-      { key: 'rango', label: 'Rango' }, { key: 'funcion', label: 'Función' }, { key: 'fecha_inicio', label: 'Desde' }, { key: 'fecha_fin', label: 'Hasta' },
+  const { can, user } = useAuth();
+  const canEstadoFaena = !!(user?.acceso_global || can('revisiones', 'modificar'));
+  return <CrudPage resource="dotaciones" title="Dotaciones" defaults={{ turno: 'Turno B', ...(canEstadoFaena ? { estado_faena: 'En turno' } : {}) }}
+    filters={[
+      { name: 'cuartel_id', label: 'Cuartel', optionsFrom: { resource: 'cuarteles' } },
+      { name: 'unidad_id', label: 'Máquina', optionsFrom: { resource: 'unidades' } },
+      { name: 'turno', label: 'Turno', options: TURNOS_OPT },
+      ...(canEstadoFaena ? [{ name: 'estado_faena', label: 'Estado', options: ESTADOS_FAENA }] : []),
     ]}
-    fields={[{ name: 'unidad_id', label: 'Unidad', required: true, optionsFrom: { resource: 'unidades' } },
+    columns={[
+      {
+        key: 'persona',
+        label: 'Personal',
+        render: (r) => (
+          <div>
+            <b>{r.persona}</b>
+            {r.telefono && <div className="muted" style={{ fontSize: '0.74rem' }}>{r.telefono}</div>}
+          </div>
+        ),
+      },
+      { key: 'clave', label: 'Bravo', render: (r) => (r.clave ? <b>{r.clave}</b> : <span className="muted">—</span>) },
+      { key: 'turno', label: 'Turno' },
+      { key: 'funcion', label: 'Función / Rol' },
+      {
+        key: 'unidad',
+        label: 'Máquina',
+        render: (r) => (r.unidad_id
+          ? (can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad)
+          : <span className="muted">Sin asignar</span>),
+      },
+      { key: 'cuartel', label: 'Cuartel', render: (r) => r.cuartel || <span className="muted">S/N</span> },
+      ...(canEstadoFaena ? [{ key: 'estado_faena', label: 'Estado', render: (r) => <Badge v={r.estado_faena} /> }] : []),
+    ]}
+    fields={[
       { name: 'personal_id', label: 'Personal', required: true, optionsFrom: { resource: 'personal', label: nombrePersona } },
-      { name: 'turno', label: 'Turno', type: 'select', options: ['Día', 'Noche', 'Guardia nocturna', 'Fin de semana', 'Permanente'] },
-      { name: 'funcion', label: 'Función' }, { name: 'fecha_inicio', label: 'Desde', type: 'date' }, { name: 'fecha_fin', label: 'Hasta', type: 'date' }]} />;
+      { name: 'clave', label: 'Bravo', placeholder: 'Ej: Bravo 10 (dejar vacío si no aplica)' },
+      { name: 'turno', label: 'Turno', type: 'select', options: TURNOS_OPT, required: true },
+      { name: 'funcion', label: 'Función / Rol', placeholder: 'Ej: Brigadista Maquinista', suggestions: FUNCIONES_OPT },
+      { name: 'unidad_id', label: 'Máquina', emptyLabel: '— Sin asignar —', optionsFrom: { resource: 'unidades' } },
+      { name: 'cuartel_id', label: 'Cuartel', emptyLabel: '— S/N —', optionsFrom: { resource: 'cuarteles' } },
+      ...(canEstadoFaena ? [{ name: 'estado_faena', label: 'Estado', type: 'select', options: ESTADOS_FAENA }] : []),
+    ]} />;
 }
 
 export function Prendas() {

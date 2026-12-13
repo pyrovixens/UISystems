@@ -324,7 +324,7 @@ function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone
 
 function InventarioBoard({ ambito, title, defaults }) {
   const isInv = ambito === 'inventario';
-  const { can } = useAuth();
+  const { can, user } = useAuth();
   const { toast, confirm } = useUi();
   const [searchParams, setSearchParams] = useSearchParams();
   const unidadesOpts = useOptions(isInv ? 'unidades' : null, (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
@@ -605,6 +605,12 @@ function InventarioBoard({ ambito, title, defaults }) {
           {can(ambito, 'escribir') && <button className="btn primary" onClick={openNew}>+ Nuevo</button>}
         </div>
       </div>
+
+      {isInv && user?.cuartel_restringido && (
+        <div className="info-banner">
+          🏢 Estás viendo exclusivamente el inventario de tu cuartel asignado: <b>{user.cuartel}</b>.
+        </div>
+      )}
 
       {err && <div className="error">{err}</div>}
 

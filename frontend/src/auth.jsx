@@ -4,7 +4,8 @@ import { api, setToken, getToken } from './api.js';
 
 const AuthCtx = createContext(null);
 const DEFAULT_POLICY = { idle_timeout_minutes: 15, session_max_hours: 8, max_failed_attempts: 5, lockout_minutes: 15, password_min_length: 8 };
-const WARN_SECONDS = 60;
+const WARN_SECONDS = 90;
+const HEARTBEAT_MS = 3 * 60 * 1000;
 
 export function AuthProvider({ children }) {
   const nav = useNavigate();
@@ -12,8 +13,11 @@ export function AuthProvider({ children }) {
   const [policy, setPolicy] = useState(DEFAULT_POLICY);
   const [clavePorDefecto, setClavePorDefecto] = useState(false);
   const [idleWarning, setIdleWarning] = useState(null);
+  const [idleTotalWarn, setIdleTotalWarn] = useState(WARN_SECONDS);
+  const [keepingAlive, setKeepingAlive] = useState(false);
   const [loading, setLoading] = useState(!!getToken());
   const lastActivityRef = useRef(Date.now());
+  const lastServerPingRef = useRef(Date.now());
   const expiringRef = useRef(false);
 
   useEffect(() => {
@@ -65,33 +69,45 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('iup:session-expired', onExpired);
   }, [nav]);
 
-  // Monitor de inactividad en cliente con aviso previo de 60 segundos
+  // Monitor de inactividad en cliente sincronizado con el servidor + ventana flotante previa
   useEffect(() => {
     if (!user) { setIdleWarning(null); expiringRef.current = false; return; }
-    lastActivityRef.current = Date.now();
+    const nowInit = Date.now();
+    lastActivityRef.current = nowInit;
+    lastServerPingRef.current = nowInit;
     expiringRef.current = false;
+
+    const idleMs = Math.max(1, policy.idle_timeout_minutes || 15) * 60 * 1000;
+    const warnSec = Math.min(WARN_SECONDS, Math.max(20, Math.floor((idleMs / 1000) / 3)));
+    setIdleTotalWarn(warnSec);
 
     let throttleAt = 0;
     const touch = () => {
       const now = Date.now();
       if (now - throttleAt < 1000) return;
       throttleAt = now;
-      // Si ya está el aviso final activo, exigir clic explícito en "Seguir conectado"
+      // Si la ventana flotante de aviso ya está abierta, exige clic explícito en "Mantener sesión abierta"
       if (expiringRef.current) return;
       lastActivityRef.current = now;
+      // Sincroniza actividad real con el servidor cada 3 min para evitar cierres inesperados mientras el usuario trabaja
+      if (now - lastServerPingRef.current >= HEARTBEAT_MS && getToken()) {
+        lastServerPingRef.current = now;
+        api('/auth/me').catch(() => {});
+      }
     };
 
     const events = ['mousedown', 'keydown', 'touchstart', 'click', 'scroll', 'mousemove'];
     events.forEach((ev) => window.addEventListener(ev, touch, { passive: true }));
 
-    const idleMs = Math.max(1, policy.idle_timeout_minutes || 15) * 60 * 1000;
+    // Dispara el aviso con un margen de seguridad antes del vencimiento del servidor
+    const clientLimitMs = Math.max(warnSec * 1000 + 5000, idleMs - 15000);
     const timer = setInterval(() => {
       const elapsed = Date.now() - lastActivityRef.current;
-      const remainingSec = Math.ceil((idleMs - elapsed) / 1000);
+      const remainingSec = Math.ceil((clientLimitMs - elapsed) / 1000);
       if (remainingSec <= 0) {
         clearInterval(timer);
         logout('inactividad');
-      } else if (remainingSec <= WARN_SECONDS) {
+      } else if (remainingSec <= warnSec) {
         expiringRef.current = true;
         setIdleWarning(remainingSec);
       }
@@ -104,14 +120,20 @@ export function AuthProvider({ children }) {
   }, [user, policy.idle_timeout_minutes, logout]);
 
   const keepAlive = async () => {
+    setKeepingAlive(true);
     try {
       const u = await api('/auth/me');
+      const now = Date.now();
       setUser(u);
-      lastActivityRef.current = Date.now();
+      lastActivityRef.current = now;
+      lastServerPingRef.current = now;
       expiringRef.current = false;
       setIdleWarning(null);
+      window.dispatchEvent(new CustomEvent('postura:toast', { detail: { type: 'success', msg: 'Sesión mantenida abierta.' } }));
     } catch {
       logout('inactividad');
+    } finally {
+      setKeepingAlive(false);
     }
   };
 
@@ -120,7 +142,9 @@ export function AuthProvider({ children }) {
     setToken(r.token);
     if (r.policy) setPolicy(r.policy);
     setClavePorDefecto(!!r.clave_por_defecto);
-    lastActivityRef.current = Date.now();
+    const now = Date.now();
+    lastActivityRef.current = now;
+    lastServerPingRef.current = now;
     expiringRef.current = false;
     setIdleWarning(null);
     setUser(r.user);
@@ -130,7 +154,7 @@ export function AuthProvider({ children }) {
   const can = (modulo, accion = 'leer') => !!user?.permisos?.[modulo]?.[accion];
 
   return (
-    <AuthCtx.Provider value={{ user, loading, policy, clavePorDefecto, setClavePorDefecto, idleWarning, keepAlive, login, logout, can, refresh }}>
+    <AuthCtx.Provider value={{ user, loading, policy, clavePorDefecto, setClavePorDefecto, idleWarning, idleTotalWarn, keepingAlive, keepAlive, login, logout, can, refresh }}>
       {children}
     </AuthCtx.Provider>
   );

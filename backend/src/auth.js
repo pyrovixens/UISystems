@@ -49,19 +49,31 @@ export function parseRamas(ramasJson, esSistema = false) {
   return list;
 }
 
+export const isGlobalRoleName = (nombre) => /\b(adc|supervisor|admin|administrador)\b/i.test(String(nombre || ''));
+
 export async function publicUser(u) {
+  const acceso_global = !!(u.rol_sistema || u.rol_acceso_global);
+  const cuartel_id = u.cuartel_id ? Number(u.cuartel_id) : null;
+  const cuartel_restringido = !acceso_global && cuartel_id ? cuartel_id : null;
   return {
     id: u.id, username: u.username, nombre: u.nombre, rol: u.rol, rol_id: u.rol_id,
+    cuartel_id,
+    cuartel: u.cuartel_nombre || null,
+    acceso_global,
+    cuartel_restringido,
     permisos: await permisosDeRol(u.rol_id),
     ramas: parseRamas(u.rol_ramas_json, !!u.rol_sistema),
   };
 }
 
+const USER_WITH_ROLE_SQL = `SELECT u.*, r.nombre AS rol, r.ramas_json AS rol_ramas_json, r.sistema AS rol_sistema, r.acceso_global AS rol_acceso_global,
+  c.nombre AS cuartel_nombre
+  FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id LEFT JOIN cuarteles c ON c.id = u.cuartel_id`;
+
 export async function login(username, password, { ip = null, userAgent = null } = {}) {
   const uname = String(username || '').trim();
   const pw = String(password || '');
-  const u = await db.get(`SELECT u.*, r.nombre AS rol, r.ramas_json AS rol_ramas_json, r.sistema AS rol_sistema
-    FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id WHERE u.username = ?`, uname);
+  const u = await db.get(`${USER_WITH_ROLE_SQL} WHERE u.username = ?`, uname);
   if (!u || !u.activo) {
     return { ok: false, status: 401, error: 'Usuario o contraseña incorrectos' };
   }
@@ -131,8 +143,7 @@ export async function authRequired(req, res, next) {
     }
     const idleMs = SECURITY_POLICY.idle_timeout_minutes * 60 * 1000;
     const now = Date.now();
-    const u = await db.get(`SELECT u.*, r.nombre AS rol, r.ramas_json AS rol_ramas_json, r.sistema AS rol_sistema
-      FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id WHERE u.id = ?`, payload.id);
+    const u = await db.get(`${USER_WITH_ROLE_SQL} WHERE u.id = ?`, payload.id);
     if (!u || !u.activo) return res.status(401).json({ error: 'Sesión inválida', code: 'USER_INACTIVE' });
 
     if (now - Number(ses.ultima_actividad) > idleMs) {

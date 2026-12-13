@@ -191,16 +191,16 @@ export function UnidadFicha() {
       {activeTab === 'dotaciones' && dotaciones && (
         <div className="table-wrap">
           <table className="responsive">
-            <thead><tr><th>Turno</th><th>Personal</th><th>Rango</th><th>Función</th><th>Desde</th><th>Hasta</th></tr></thead>
+            <thead><tr><th>Turno</th><th>Bravo</th><th>Personal</th><th>Función</th>{dotaciones.some((x) => x.estado_faena !== undefined) && <th>Estado</th>}<th>Cuartel</th></tr></thead>
             <tbody>
               {dotaciones.map((d) => (
                 <tr key={d.id}>
                   <td data-label="Turno">{d.turno || '-'}</td>
+                  <td data-label="Bravo">{d.clave || '—'}</td>
                   <td data-label="Personal"><b>{d.persona}</b></td>
-                  <td data-label="Rango">{d.rango || '-'}</td>
                   <td data-label="Función">{d.funcion || '-'}</td>
-                  <td data-label="Desde">{d.fecha_inicio || '-'}</td>
-                  <td data-label="Hasta">{d.fecha_fin || '-'}</td>
+                  {dotaciones.some((x) => x.estado_faena !== undefined) && <td data-label="Estado"><Badge v={d.estado_faena} /></td>}
+                  <td data-label="Cuartel">{d.cuartel || 'S/N'}</td>
                 </tr>
               ))}
               {!dotaciones.length && <tr><td colSpan={6} className="empty-cell muted">Sin dotación asignada.</td></tr>}
