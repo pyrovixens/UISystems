@@ -1,0 +1,267 @@
+-- ============================================================================
+-- IUP Sistema · Esquema PostgreSQL para Supabase
+-- Puede ejecutarse directamente en Supabase SQL Editor o automáticamente al
+-- iniciar el backend con DATABASE_URL configurado.
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS roles (
+  id BIGSERIAL PRIMARY KEY,
+  nombre TEXT NOT NULL UNIQUE,
+  descripcion TEXT,
+  sistema INTEGER DEFAULT 0,
+  ramas_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS permisos (
+  rol_id BIGINT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  modulo TEXT NOT NULL,
+  leer INTEGER DEFAULT 0,
+  escribir INTEGER DEFAULT 0,
+  modificar INTEGER DEFAULT 0,
+  borrar INTEGER DEFAULT 0,
+  PRIMARY KEY (rol_id, modulo)
+);
+
+CREATE TABLE IF NOT EXISTS cuarteles (
+  id BIGSERIAL PRIMARY KEY,
+  codigo TEXT UNIQUE,
+  nombre TEXT NOT NULL,
+  direccion TEXT,
+  telefono TEXT
+);
+
+CREATE TABLE IF NOT EXISTS personal (
+  id BIGSERIAL PRIMARY KEY,
+  rut TEXT UNIQUE,
+  nombre TEXT NOT NULL,
+  apellido TEXT,
+  cargo TEXT,
+  rango TEXT,
+  cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL,
+  telefono TEXT,
+  email TEXT,
+  activo INTEGER DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS usuarios (
+  id BIGSERIAL PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  nombre TEXT,
+  rol_id BIGINT REFERENCES roles(id) ON DELETE SET NULL,
+  personal_id BIGINT REFERENCES personal(id) ON DELETE SET NULL,
+  activo INTEGER DEFAULT 1,
+  ultimo_acceso TEXT,
+  intentos_fallidos INTEGER DEFAULT 0,
+  bloqueado_hasta TEXT
+);
+
+CREATE TABLE IF NOT EXISTS unidades (
+  id BIGSERIAL PRIMARY KEY,
+  cuartel_id BIGINT REFERENCES cuarteles(id) ON DELETE SET NULL,
+  codigo TEXT UNIQUE,
+  nombre TEXT NOT NULL,
+  tipo TEXT DEFAULT 'vehiculo',
+  patente TEXT,
+  estado TEXT DEFAULT 'operativa',
+  observaciones TEXT
+);
+
+CREATE TABLE IF NOT EXISTS implementos (
+  id BIGSERIAL PRIMARY KEY,
+  codigo TEXT UNIQUE,
+  nombre TEXT NOT NULL,
+  categoria TEXT DEFAULT 'herramienta',
+  descripcion TEXT,
+  vida_util_meses INTEGER,
+  extras_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS inventario (
+  id BIGSERIAL PRIMARY KEY,
+  unidad_id BIGINT NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  implemento_id BIGINT NOT NULL REFERENCES implementos(id) ON DELETE CASCADE,
+  cantidad_esperada INTEGER DEFAULT 1,
+  cantidad_actual INTEGER DEFAULT 1,
+  numero_serie TEXT,
+  estado TEXT DEFAULT 'bueno',
+  fecha_vencimiento TEXT,
+  ubicacion TEXT,
+  extras_json TEXT
+);
+
+CREATE TABLE IF NOT EXISTS dotaciones (
+  id BIGSERIAL PRIMARY KEY,
+  unidad_id BIGINT NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  personal_id BIGINT NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  turno TEXT,
+  funcion TEXT,
+  fecha_inicio TEXT,
+  fecha_fin TEXT
+);
+
+CREATE TABLE IF NOT EXISTS prendas (
+  id BIGSERIAL PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  tipo TEXT,
+  descripcion TEXT,
+  vida_util_meses INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS vestimenta (
+  id BIGSERIAL PRIMARY KEY,
+  personal_id BIGINT NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  prenda_id BIGINT NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT,
+  cantidad INTEGER DEFAULT 1,
+  fecha_entrega TEXT,
+  fecha_vencimiento TEXT,
+  estado TEXT DEFAULT 'bueno'
+);
+
+CREATE TABLE IF NOT EXISTS chequeos (
+  id BIGSERIAL PRIMARY KEY,
+  unidad_id BIGINT NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  usuario_id BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  tipo TEXT DEFAULT 'chequeo',
+  fecha TEXT,
+  resultado TEXT,
+  observaciones TEXT
+);
+
+CREATE TABLE IF NOT EXISTS chequeo_detalle (
+  id BIGSERIAL PRIMARY KEY,
+  chequeo_id BIGINT NOT NULL REFERENCES chequeos(id) ON DELETE CASCADE,
+  inventario_id BIGINT REFERENCES inventario(id) ON DELETE SET NULL,
+  implemento TEXT,
+  cantidad_esperada INTEGER,
+  cantidad_contada INTEGER,
+  estado TEXT,
+  observacion TEXT,
+  ubicacion_anterior TEXT,
+  ubicacion_nueva TEXT
+);
+
+CREATE TABLE IF NOT EXISTS reglas_medidas (
+  id BIGSERIAL PRIMARY KEY,
+  categoria TEXT NOT NULL DEFAULT '*',
+  severidad TEXT NOT NULL DEFAULT '*',
+  medida TEXT NOT NULL,
+  estado_unidad TEXT
+);
+
+CREATE TABLE IF NOT EXISTS fallas (
+  id BIGSERIAL PRIMARY KEY,
+  unidad_id BIGINT NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  inventario_id BIGINT REFERENCES inventario(id) ON DELETE SET NULL,
+  chequeo_id BIGINT REFERENCES chequeos(id) ON DELETE SET NULL,
+  categoria TEXT DEFAULT 'otro',
+  severidad TEXT DEFAULT 'media',
+  titulo TEXT NOT NULL,
+  descripcion TEXT,
+  medida_sugerida TEXT,
+  estado TEXT DEFAULT 'abierta',
+  reportado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha TEXT,
+  fecha_cierre TEXT,
+  resolucion TEXT
+);
+
+CREATE TABLE IF NOT EXISTS auditoria (
+  id BIGSERIAL PRIMARY KEY,
+  usuario_id BIGINT,
+  username TEXT,
+  accion TEXT,
+  modulo TEXT,
+  registro_id BIGINT,
+  detalle TEXT,
+  fecha TEXT
+);
+
+CREATE TABLE IF NOT EXISTS revisiones (
+  id BIGSERIAL PRIMARY KEY,
+  tipo TEXT NOT NULL,
+  prioridad TEXT DEFAULT 'media',
+  unidad_id BIGINT REFERENCES unidades(id) ON DELETE SET NULL,
+  referencia_modulo TEXT,
+  referencia_id BIGINT,
+  titulo TEXT NOT NULL,
+  resumen TEXT,
+  detalle_json TEXT,
+  reportado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  reportado_nombre TEXT,
+  reportado_rol TEXT,
+  fecha TEXT,
+  estado TEXT DEFAULT 'pendiente',
+  revisado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha_revision TEXT,
+  comentario_supervisor TEXT
+);
+
+CREATE TABLE IF NOT EXISTS notificaciones (
+  id BIGSERIAL PRIMARY KEY,
+  usuario_id BIGINT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  revision_id BIGINT REFERENCES revisiones(id) ON DELETE SET NULL,
+  titulo TEXT NOT NULL,
+  mensaje TEXT NOT NULL,
+  estado_anterior TEXT,
+  estado_nuevo TEXT,
+  leida INTEGER DEFAULT 0,
+  fecha TEXT
+);
+
+CREATE TABLE IF NOT EXISTS inventario_campos (
+  id BIGSERIAL PRIMARY KEY,
+  ambito TEXT NOT NULL,
+  clave TEXT NOT NULL,
+  etiqueta TEXT NOT NULL,
+  tipo TEXT DEFAULT 'text',
+  opciones TEXT,
+  visible INTEGER DEFAULT 1,
+  orden INTEGER DEFAULT 0,
+  sistema INTEGER DEFAULT 0,
+  UNIQUE(ambito, clave)
+);
+
+CREATE TABLE IF NOT EXISTS sesiones (
+  jti TEXT PRIMARY KEY,
+  usuario_id BIGINT NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  ip TEXT,
+  user_agent TEXT,
+  creada TEXT,
+  ultima_actividad BIGINT NOT NULL,
+  revocada INTEGER DEFAULT 0
+);
+
+-- Índices recomendados para rendimiento operativo
+CREATE INDEX IF NOT EXISTS idx_inventario_unidad ON inventario(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_inventario_ubicacion ON inventario(ubicacion);
+CREATE INDEX IF NOT EXISTS idx_fallas_unidad_estado ON fallas(unidad_id, estado);
+CREATE INDEX IF NOT EXISTS idx_chequeos_unidad ON chequeos(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_revisiones_estado ON revisiones(estado);
+CREATE INDEX IF NOT EXISTS idx_revisiones_ref ON revisiones(referencia_modulo, referencia_id, estado);
+CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario ON notificaciones(usuario_id, leida);
+CREATE INDEX IF NOT EXISTS idx_sesiones_usuario ON sesiones(usuario_id);
+
+-- Seguridad Supabase: activar Row Level Security en todas las tablas para bloquear
+-- acceso directo vía llave pública anon/PostgREST (el backend conecta vía DATABASE_URL)
+ALTER TABLE roles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE permisos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE cuarteles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE personal ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE unidades ENABLE ROW LEVEL SECURITY;
+ALTER TABLE implementos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventario ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dotaciones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE prendas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE vestimenta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chequeos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE chequeo_detalle ENABLE ROW LEVEL SECURITY;
+ALTER TABLE reglas_medidas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fallas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auditoria ENABLE ROW LEVEL SECURITY;
+ALTER TABLE revisiones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notificaciones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventario_campos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sesiones ENABLE ROW LEVEL SECURITY;

@@ -1,0 +1,1346 @@
+import express from 'express';
+import cors from 'cors';
+import bcrypt from 'bcryptjs';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { db, audit, tx, nowLocal, todayDate, MODULOS, RAMAS, ALL_RAMAS, DEFAULT_CAMPOS } from './db.js';
+import { login, logoutSession, revokeUserSessions, authRequired, can, parseRamas, SECURITY_POLICY, validatePasswordStrength } from './auth.js';
+import { RESOURCES } from './resources.js';
+import { crearFalla, recalcularEstadoUnidad, sugerirMedida } from './fallas.js';
+import { escalarRevision, REV_SQL, hydrateRevision } from './revisiones.js';
+import { pdfResponse, kv, table, firmas } from './pdf.js';
+import {
+  buildInventarioExcel, planInventarioImport, executeInventarioImport,
+  buildImplementosExcel, planImplementosImport, executeImplementosImport,
+} from './excel.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k] === '' ? null : obj[k]]));
+const wrap = (fn) => async (req, res) => {
+  try { await fn(req, res); } catch (e) {
+    const isConflict = e.code === '23505' || e.code === '23503'
+      || String(e.message).includes('UNIQUE')
+      || String(e.message).includes('FOREIGN KEY');
+    const status = e.status || (isConflict ? 409 : 500);
+    res.status(status).json({ error: status === 409 ? 'Conflicto: registro duplicado o en uso por otros datos' : e.message });
+  }
+};
+const fail = (status, message) => Object.assign(new Error(message), { status });
+const FALLAS_SQL = `SELECT f.*, u.nombre AS unidad, u.estado AS estado_unidad, us.nombre AS reportado, i.nombre AS implemento,
+  CASE WHEN EXISTS(SELECT 1 FROM revisiones rv WHERE rv.referencia_modulo = 'fallas' AND rv.referencia_id = f.id AND rv.estado = 'en_revision') THEN 1 ELSE 0 END AS en_revision_supervisor
+  FROM fallas f JOIN unidades u ON u.id = f.unidad_id LEFT JOIN usuarios us ON us.id = f.reportado_por
+  LEFT JOIN inventario inv ON inv.id = f.inventario_id LEFT JOIN implementos i ON i.id = inv.implemento_id`;
+const esSupervisor = (user) => !!user?.permisos?.revisiones?.modificar;
+const assertNoEnRevision = async (user, modulo, id) => {
+  if (esSupervisor(user)) return;
+  const lock = await db.get("SELECT id FROM revisiones WHERE referencia_modulo = ? AND referencia_id = ? AND estado = 'en_revision' LIMIT 1", modulo, id);
+  if (lock) throw fail(403, 'Este ítem está en revisión por el Supervisor y es de solo lectura.');
+};
+const ESTADO_REV_LABEL = { pendiente: 'Pendiente', en_revision: 'En revisión', revisado: 'Revisado', observado: 'Observado' };
+const notificarSupervisores = async ({ revision_id = null, titulo, mensaje, estado_nuevo = 'pendiente', excludeUserId = null }) => {
+  const sups = await db.all(`SELECT DISTINCT u.id FROM usuarios u
+    JOIN permisos p ON p.rol_id = u.rol_id
+    WHERE u.activo = 1 AND p.modulo = 'revisiones' AND p.modificar = 1`);
+  const fecha = nowLocal();
+  let count = 0;
+  for (const s of sups) {
+    if (excludeUserId && s.id === excludeUserId) continue;
+    await db.run(
+      'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+      s.id, revision_id, titulo, mensaje, null, estado_nuevo, fecha,
+    );
+    count++;
+  }
+  return count;
+};
+const parseExtrasRow = (row) => {
+  if (!row || !('extras_json' in row)) return row;
+  let extras = {};
+  if (row.extras_json) { try { extras = JSON.parse(row.extras_json) || {}; } catch { extras = {}; } }
+  return { ...row, extras };
+};
+const normalizeExtrasBody = (body) => {
+  if (!body || typeof body !== 'object') return body;
+  if ('extras' in body && body.extras && typeof body.extras === 'object') {
+    return { ...body, extras_json: JSON.stringify(body.extras) };
+  }
+  return body;
+};
+const slugCampo = (s) => String(s || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().trim()
+  .replace(/[^a-z0-9]+/g, '_')
+  .replace(/^_|_$/g, '') || 'campo';
+
+export function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Cabeceras vigentes de seguridad HTTP (OWASP)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+    );
+    next();
+  });
+
+  const allowedOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (allowedOrigins.length) app.use(cors({ origin: allowedOrigins }));
+  else if (process.env.NODE_ENV !== 'production') app.use(cors());
+  app.use(express.json({ limit: '2mb' }));
+
+  // ---------- Healthcheck ----------
+  app.get('/api/health', async (req, res) => {
+    try {
+      await db.get('SELECT 1 AS ok');
+      res.json({ ok: true, status: 'up', db: 'ok', db_engine: db.dialect, env: process.env.NODE_ENV || 'development', uptime: Math.round(process.uptime()) });
+    } catch (e) {
+      res.status(503).json({ ok: false, status: 'degraded', db_engine: db.dialect, error: e.message });
+    }
+  });
+
+  // ---------- Rate-limit básico en login ----------
+  const loginHits = new Map();
+  const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+  const LOGIN_MAX = 20;
+  const loginRateLimit = (req, res, next) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const rec = loginHits.get(ip);
+    if (!rec || now > rec.resetAt) {
+      loginHits.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+      return next();
+    }
+    rec.count += 1;
+    if (rec.count > LOGIN_MAX) {
+      return res.status(429).json({ error: 'Demasiados intentos de inicio de sesión. Intente nuevamente en unos minutos.' });
+    }
+    next();
+  };
+
+  // ---------- Auth ----------
+  app.get('/api/auth/policy', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(SECURITY_POLICY);
+  });
+
+  app.post('/api/auth/login', loginRateLimit, wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const r = await login(req.body.username, req.body.password, {
+      ip: req.ip || req.socket?.remoteAddress,
+      userAgent: req.headers['user-agent'],
+    });
+    if (!r.ok) return res.status(r.status).json({ error: r.error, code: r.code });
+    res.json({ token: r.token, user: r.user, policy: r.policy, clave_por_defecto: r.clave_por_defecto });
+  }));
+
+  const api = express.Router();
+  api.use(authRequired);
+  app.use('/api', api);
+
+  api.get('/auth/me', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ...req.user, policy: SECURITY_POLICY });
+  });
+  api.post('/auth/logout', wrap(async (req, res) => {
+    const motivo = req.body?.motivo === 'inactividad' ? 'logout_inactividad' : 'logout';
+    await logoutSession(req.sessionJti, req.user, motivo);
+    res.json({ ok: true });
+  }));
+  api.post('/auth/password', wrap(async (req, res) => {
+    const u = await db.get('SELECT * FROM usuarios WHERE id = ?', req.user.id);
+    if (!bcrypt.compareSync(req.body.actual || '', u.password_hash)) throw fail(400, 'Contraseña actual incorrecta');
+    const pwErr = validatePasswordStrength(req.body.nueva);
+    if (pwErr) throw fail(400, pwErr);
+    if (req.body.actual === req.body.nueva) throw fail(400, 'La nueva contraseña debe ser distinta a la actual');
+    await db.run('UPDATE usuarios SET password_hash = ? WHERE id = ?', bcrypt.hashSync(req.body.nueva, 10), u.id);
+    await revokeUserSessions(u.id, req.sessionJti);
+    await audit(req.user, 'cambiar_password', 'usuarios', u.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- CRUD genérico ----------
+  for (const [name, cfg] of Object.entries(RESOURCES)) {
+    const alias = cfg.alias;
+    api.get(`/${name}`, can(name, 'leer'), wrap(async (req, res) => {
+      const where = []; const params = [];
+      for (const [q, col] of Object.entries(cfg.filters || {})) {
+        if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
+      }
+      cfg.extraWhere?.(req.query, where, params);
+      const sql = `${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${cfg.order}`;
+      res.json((await db.all(sql, ...params)).map(parseExtrasRow));
+    }));
+    api.get(`/${name}/:id`, can(name, 'leer'), wrap(async (req, res) => {
+      const row = await db.get(`${cfg.list} WHERE ${alias}.id = ?`, req.params.id);
+      if (!row) throw fail(404, 'No encontrado');
+      res.json(parseExtrasRow(row));
+    }));
+    api.post(`/${name}`, can(name, 'escribir'), wrap(async (req, res) => {
+      const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      for (const f of cfg.required) if (data[f] == null) throw fail(400, `Campo requerido: ${f}`);
+      const keys = Object.keys(data);
+      const r = await db.run(`INSERT INTO ${cfg.table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...Object.values(data));
+      const newId = Number(r.lastInsertRowid);
+      let revision_id = null;
+      if (name === 'inventario') {
+        const inv = await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, newId);
+        if (inv) {
+          const faltante = inv.estado === 'faltante' || inv.cantidad_actual < inv.cantidad_esperada;
+          revision_id = await escalarRevision({
+            tipo: faltante ? 'faltante' : 'ingreso_inventario',
+            prioridad: inv.estado === 'danado' || faltante ? 'alta' : 'media',
+            unidad_id: inv.unidad_id,
+            referencia_modulo: 'inventario',
+            referencia_id: newId,
+            titulo: `Ingreso inventario: ${inv.implemento} (${inv.cantidad_actual}/${inv.cantidad_esperada})`,
+            resumen: `Unidad ${inv.unidad} · Estado: ${inv.estado}${inv.ubicacion ? ` · Ubicación: ${inv.ubicacion}` : ''}${inv.numero_serie ? ` · Serie: ${inv.numero_serie}` : ''}`,
+            detalle: {
+              inventario_id: inv.id, implemento: inv.implemento, categoria: inv.categoria,
+              cantidad_esperada: inv.cantidad_esperada, cantidad_actual: inv.cantidad_actual,
+              diferencia: inv.diferencia, estado: inv.estado, numero_serie: inv.numero_serie,
+              fecha_vencimiento: inv.fecha_vencimiento, ubicacion: inv.ubicacion,
+            },
+          }, req.user);
+        }
+      }
+      await audit(req.user, 'crear', name, newId, data);
+      res.status(201).json(revision_id ? { id: newId, revision_id } : { id: newId });
+    }));
+    api.put(`/${name}/:id`, can(name, 'modificar'), wrap(async (req, res) => {
+      if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);
+      const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      const keys = Object.keys(data);
+      if (!keys.length) throw fail(400, 'Sin datos');
+      const before = name === 'inventario' ? await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, req.params.id) : null;
+      const r = await db.run(`UPDATE ${cfg.table} SET ${keys.map((k) => `${k} = ?`).join(',')} WHERE id = ?`, ...Object.values(data), req.params.id);
+      if (!r.changes) throw fail(404, 'No encontrado');
+      if (name === 'inventario' && before) {
+        const after = await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, req.params.id);
+        if (after) {
+          const uAnt = await db.get('SELECT u.nombre, u.cuartel_id, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', before.unidad_id);
+          const uDes = await db.get('SELECT u.nombre, u.cuartel_id, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', after.unidad_id);
+          const cambioUnidad = before.unidad_id !== after.unidad_id;
+          const cambioCuartel = (uAnt?.cuartel_id ?? null) !== (uDes?.cuartel_id ?? null);
+          const faltante = after.estado === 'faltante' || after.cantidad_actual < after.cantidad_esperada;
+          const revId = await escalarRevision({
+            tipo: cambioUnidad ? 'traslado_inventario' : (faltante ? 'faltante' : 'ajuste_inventario'),
+            prioridad: cambioUnidad || cambioCuartel || after.estado === 'danado' || faltante ? 'alta' : 'media',
+            unidad_id: after.unidad_id,
+            referencia_modulo: 'inventario',
+            referencia_id: after.id,
+            titulo: cambioUnidad
+              ? `Traslado de ítem: ${after.implemento} (${before.unidad} → ${after.unidad})`
+              : `Ajuste inventario: ${after.implemento} (${before.cantidad_actual} → ${after.cantidad_actual})`,
+            resumen: cambioUnidad
+              ? `${before.unidad}${uAnt?.cuartel ? ` (${uAnt.cuartel})` : ''} → ${after.unidad}${uDes?.cuartel ? ` (${uDes.cuartel})` : ''}${after.ubicacion ? ` · Cajonera: ${after.ubicacion}` : ''}`
+              : `Unidad ${after.unidad} · Esperado: ${before.cantidad_esperada}→${after.cantidad_esperada} · Actual: ${before.cantidad_actual}→${after.cantidad_actual} · Estado: ${before.estado}→${after.estado}`,
+            detalle: cambioUnidad ? {
+              cambio_unidad: true,
+              cambio_cuartel: cambioCuartel,
+              traslados: [{
+                inventario_id: after.id,
+                implemento: after.implemento,
+                cantidad_actual: after.cantidad_actual,
+                origen: `${uAnt?.cuartel ? uAnt.cuartel + ' · ' : ''}${before.unidad}${before.ubicacion ? ' · ' + before.ubicacion : ''}`,
+                destino: `${uDes?.cuartel ? uDes.cuartel + ' · ' : ''}${after.unidad}${after.ubicacion ? ' · ' + after.ubicacion : ''}`,
+              }],
+            } : {
+              inventario_id: after.id, implemento: after.implemento, categoria: after.categoria,
+              antes: { cantidad_esperada: before.cantidad_esperada, cantidad_actual: before.cantidad_actual, estado: before.estado, ubicacion: before.ubicacion },
+              despues: { cantidad_esperada: after.cantidad_esperada, cantidad_actual: after.cantidad_actual, estado: after.estado, ubicacion: after.ubicacion },
+            },
+          }, req.user);
+          if (cambioUnidad || cambioCuartel) {
+            const autor = `${req.user.nombre || req.user.username} (${req.user.rol || 'Sin rol'})`;
+            await notificarSupervisores({
+              revision_id: revId,
+              titulo: `${cambioCuartel ? 'Traslado entre cuarteles' : 'Traslado entre unidades'}: ${after.implemento}`,
+              mensaje: `${autor} movió "${after.implemento}" desde ${before.unidad}${uAnt?.cuartel ? ` (${uAnt.cuartel})` : ''} hacia ${after.unidad}${uDes?.cuartel ? ` (${uDes.cuartel})` : ''}.`,
+              estado_nuevo: 'observado',
+            });
+          }
+        }
+      }
+      await audit(req.user, 'modificar', name, Number(req.params.id), data);
+      res.json({ ok: true });
+    }));
+    api.delete(`/${name}/:id`, can(name, 'borrar'), wrap(async (req, res) => {
+      if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);
+      const r = await db.run(`DELETE FROM ${cfg.table} WHERE id = ?`, req.params.id);
+      if (!r.changes) throw fail(404, 'No encontrado');
+      await audit(req.user, 'borrar', name, Number(req.params.id));
+      res.json({ ok: true });
+    }));
+  }
+
+  // ---------- Traslado masivo de inventario (cajonera / unidad / cuartel) ----------
+  api.post('/inventario/traslado', can('inventario', 'modificar'), wrap(async (req, res) => {
+    const ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
+    const tipoDestino = ['ubicacion', 'unidad', 'cuartel'].includes(req.body.tipo_destino) ? req.body.tipo_destino : 'ubicacion';
+    const unidadDestinoId = req.body.unidad_id ? Number(req.body.unidad_id) : null;
+    const ubicacionNueva = req.body.ubicacion !== undefined ? (String(req.body.ubicacion).trim() || null) : undefined;
+    const motivo = String(req.body.motivo || '').trim() || null;
+
+    if (!ids.length) throw fail(400, 'Seleccione al menos un ítem para trasladar');
+    if (tipoDestino === 'ubicacion' && !ubicacionNueva) throw fail(400, 'Indique la nueva cajonera o ubicación de destino');
+    if ((tipoDestino === 'unidad' || tipoDestino === 'cuartel') && !unidadDestinoId) throw fail(400, 'Seleccione la unidad o vehículo de destino');
+
+    const uDest = unidadDestinoId
+      ? await db.get('SELECT u.*, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', unidadDestinoId)
+      : null;
+    if ((tipoDestino === 'unidad' || tipoDestino === 'cuartel') && !uDest) throw fail(404, 'Unidad de destino no encontrada');
+
+    for (const id of ids) await assertNoEnRevision(req.user, 'inventario', id);
+
+    const out = await tx(async () => {
+      const traslados = [];
+      let cambioUnidad = false;
+      let cambioCuartel = false;
+
+      for (const id of ids) {
+        const cur = await db.get(`SELECT inv.*, i.nombre AS implemento, u.nombre AS unidad, u.cuartel_id, c.nombre AS cuartel
+          FROM inventario inv
+          JOIN implementos i ON i.id = inv.implemento_id
+          JOIN unidades u ON u.id = inv.unidad_id
+          LEFT JOIN cuarteles c ON c.id = u.cuartel_id
+          WHERE inv.id = ?`, id);
+        if (!cur) continue;
+
+        if (tipoDestino === 'ubicacion') {
+          await db.run('UPDATE inventario SET ubicacion = ? WHERE id = ?', ubicacionNueva, id);
+          traslados.push({
+            inventario_id: id,
+            implemento: cur.implemento,
+            cantidad_actual: cur.cantidad_actual,
+            origen: `${cur.unidad}${cur.ubicacion ? ' · ' + cur.ubicacion : ' · Sin cajonera'}`,
+            destino: `${cur.unidad} · ${ubicacionNueva}`,
+          });
+        } else {
+          const nextUb = ubicacionNueva !== undefined ? ubicacionNueva : cur.ubicacion;
+          await db.run('UPDATE inventario SET unidad_id = ?, ubicacion = ? WHERE id = ?', uDest.id, nextUb, id);
+          if (cur.unidad_id !== uDest.id) cambioUnidad = true;
+          if ((cur.cuartel_id ?? null) !== (uDest.cuartel_id ?? null)) cambioCuartel = true;
+          traslados.push({
+            inventario_id: id,
+            implemento: cur.implemento,
+            cantidad_actual: cur.cantidad_actual,
+            origen: `${cur.cuartel ? cur.cuartel + ' · ' : ''}${cur.unidad}${cur.ubicacion ? ' · ' + cur.ubicacion : ''}`,
+            destino: `${uDest.cuartel ? uDest.cuartel + ' · ' : ''}${uDest.nombre}${nextUb ? ' · ' + nextUb : ''}`,
+          });
+        }
+      }
+
+      if (!traslados.length) throw fail(404, 'No se encontraron ítems válidos para trasladar');
+
+      const destinoLabel = tipoDestino === 'ubicacion'
+        ? `cajonera "${ubicacionNueva}"`
+        : `${uDest.nombre}${uDest.cuartel ? ` (${uDest.cuartel})` : ''}${ubicacionNueva ? ` · ${ubicacionNueva}` : ''}`;
+
+      const titulo = cambioCuartel
+        ? `Traslado masivo entre cuarteles (${traslados.length} ítem(s) → ${uDest.nombre})`
+        : cambioUnidad
+          ? `Traslado masivo de unidad (${traslados.length} ítem(s) → ${uDest.nombre})`
+          : `Cambio masivo de ubicación (${traslados.length} ítem(s) → ${ubicacionNueva})`;
+
+      const resumen = [
+        `${traslados.length} ítem(s) movidos a ${destinoLabel}`,
+        motivo ? `Motivo: ${motivo}` : null,
+      ].filter(Boolean).join(' · ');
+
+      const revision_id = await escalarRevision({
+        tipo: 'traslado_inventario',
+        prioridad: cambioCuartel || cambioUnidad ? 'alta' : 'media',
+        unidad_id: uDest?.id ?? null,
+        referencia_modulo: 'inventario',
+        titulo,
+        resumen,
+        detalle: {
+          tipo_destino: tipoDestino,
+          cambio_unidad: cambioUnidad,
+          cambio_cuartel: cambioCuartel,
+          destino: destinoLabel,
+          motivo,
+          traslados,
+        },
+      }, req.user);
+
+      let notificados = 0;
+      if (cambioUnidad || cambioCuartel) {
+        const autor = `${req.user.nombre || req.user.username} (${req.user.rol || 'Sin rol'})`;
+        notificados = await notificarSupervisores({
+          revision_id,
+          titulo,
+          mensaje: `${autor} trasladó ${traslados.length} ítem(s) hacia ${destinoLabel}.${motivo ? ` Motivo: ${motivo}` : ''}`,
+          estado_nuevo: 'observado',
+        });
+      }
+
+      return { ok: true, movidos: traslados.length, cambio_unidad: cambioUnidad, cambio_cuartel: cambioCuartel, notificados, revision_id };
+    });
+
+    await audit(req.user, 'traslado_masivo', 'inventario', null, { ...out, tipo_destino: tipoDestino, unidad_id: unidadDestinoId, ubicacion: ubicacionNueva, motivo });
+    res.json(out);
+  }));
+
+  // ---------- Configuración de celdas / campos dinámicos de inventario ----------
+  const AMBITOS_VALIDOS = ['inventario', 'implementos'];
+  const TIPOS_CAMPO = ['text', 'number', 'date', 'select', 'checkbox'];
+  api.get('/campos/:ambito', wrap(async (req, res) => {
+    const { ambito } = req.params;
+    if (!AMBITOS_VALIDOS.includes(ambito)) throw fail(404, 'Ámbito no válido');
+    if (!req.user?.permisos?.[ambito]?.leer) throw fail(403, `Sin permiso para leer en ${ambito}`);
+    res.json(await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', ambito));
+  }));
+
+  api.put('/campos/:ambito', wrap(async (req, res) => {
+    const { ambito } = req.params;
+    if (!AMBITOS_VALIDOS.includes(ambito)) throw fail(404, 'Ámbito no válido');
+    if (!req.user?.permisos?.[ambito]?.modificar) throw fail(403, `Sin permiso para modificar en ${ambito}`);
+    const list = Array.isArray(req.body?.campos) ? req.body.campos : null;
+    if (!list) throw fail(400, 'Se requiere el arreglo campos');
+    const existentes = await db.all('SELECT * FROM inventario_campos WHERE ambito = ?', ambito);
+    const sysKeys = new Set((DEFAULT_CAMPOS[ambito] || []).map(([k]) => k));
+    const usedKeys = new Set(sysKeys);
+
+    const saved = await tx(async () => {
+      const keepCustomKeys = new Set();
+
+      for (let idx = 0; idx < list.length; idx++) {
+        const c = list[idx];
+        const etiqueta = String(c.etiqueta || '').trim();
+        if (!etiqueta) throw fail(400, 'Todas las celdas deben tener un nombre');
+        const visible = c.visible ? 1 : 0;
+        const tipo = TIPOS_CAMPO.includes(c.tipo) ? c.tipo : 'text';
+        const opciones = tipo === 'select' ? String(c.opciones || '').trim() || null : null;
+
+        if (c.clave && sysKeys.has(c.clave)) {
+          const orig = existentes.find((x) => x.clave === c.clave);
+          await db.run(
+            'UPDATE inventario_campos SET etiqueta = ?, tipo = ?, opciones = ?, visible = ?, orden = ? WHERE ambito = ? AND clave = ?',
+            etiqueta, orig?.tipo || tipo, null, visible, idx, ambito, c.clave,
+          );
+        } else if (c.clave && existentes.some((x) => x.clave === c.clave && !x.sistema)) {
+          keepCustomKeys.add(c.clave);
+          usedKeys.add(c.clave);
+          await db.run(
+            'UPDATE inventario_campos SET etiqueta = ?, tipo = ?, opciones = ?, visible = ?, orden = ? WHERE ambito = ? AND clave = ?',
+            etiqueta, tipo, opciones, visible, idx, ambito, c.clave,
+          );
+        } else {
+          const base = `custom_${slugCampo(etiqueta)}`;
+          let clave = base;
+          let n = 2;
+          while (usedKeys.has(clave)) { clave = `${base}_${n++}`; }
+          usedKeys.add(clave);
+          keepCustomKeys.add(clave);
+          await db.run(
+            'INSERT INTO inventario_campos (ambito, clave, etiqueta, tipo, opciones, visible, orden, sistema) VALUES (?,?,?,?,?,?,?,0)',
+            ambito, clave, etiqueta, tipo, opciones, visible, idx,
+          );
+        }
+      }
+
+      // Eliminar celdas personalizadas removidas por el usuario
+      for (const ex of existentes) {
+        if (!ex.sistema && !keepCustomKeys.has(ex.clave)) {
+          await db.run('DELETE FROM inventario_campos WHERE id = ?', ex.id);
+        }
+      }
+      return await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', ambito);
+    });
+    await audit(req.user, 'modificar', ambito, null, { accion_detalle: 'configurar_celdas', total: saved.length });
+    res.json(saved);
+  }));
+
+  api.post('/campos/:ambito/restablecer', wrap(async (req, res) => {
+    const { ambito } = req.params;
+    if (!AMBITOS_VALIDOS.includes(ambito)) throw fail(404, 'Ámbito no válido');
+    if (!req.user?.permisos?.[ambito]?.modificar) throw fail(403, `Sin permiso para modificar en ${ambito}`);
+    await tx(async () => {
+      const defaults = DEFAULT_CAMPOS[ambito] || [];
+      for (let idx = 0; idx < defaults.length; idx++) {
+        const [clave, etiqueta, , visible] = defaults[idx];
+        await db.run(
+          'UPDATE inventario_campos SET etiqueta = ?, visible = ?, orden = ? WHERE ambito = ? AND clave = ?',
+          etiqueta, visible, idx, ambito, clave,
+        );
+      }
+    });
+    res.json(await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', ambito));
+  }));
+
+  // ---------- Ficha consolidada de unidad ----------
+  api.get('/unidades/:id/ficha', can('unidades', 'leer'), wrap(async (req, res) => {
+    const unidad = await db.get(`${RESOURCES.unidades.list} WHERE u.id = ?`, req.params.id);
+    if (!unidad) throw fail(404, 'Unidad no encontrada');
+    const canRead = (m) => !!req.user?.permisos?.[m]?.leer;
+    const inventario = canRead('inventario')
+      ? (await db.all(`${RESOURCES.inventario.list} WHERE inv.unidad_id = ? ORDER BY i.categoria, i.nombre`, unidad.id)).map(parseExtrasRow)
+      : null;
+    const dotaciones = canRead('dotaciones')
+      ? await db.all(`${RESOURCES.dotaciones.list} WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido, p.nombre`, unidad.id)
+      : null;
+    const fallas = canRead('fallas')
+      ? await db.all(`${FALLAS_SQL} WHERE f.unidad_id = ?
+          ORDER BY CASE f.estado WHEN 'abierta' THEN 0 WHEN 'en_reparacion' THEN 1 ELSE 2 END,
+          CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END, f.fecha DESC`, unidad.id)
+      : null;
+    const chequeos = canRead('chequeos')
+      ? await db.all(`SELECT c.*, u.nombre AS unidad, us.nombre AS responsable,
+            (SELECT CAST(COUNT(*) AS INTEGER) FROM chequeo_detalle d WHERE d.chequeo_id = c.id AND d.estado != 'ok') AS observaciones_count
+          FROM chequeos c JOIN unidades u ON u.id = c.unidad_id LEFT JOIN usuarios us ON us.id = c.usuario_id
+          WHERE c.unidad_id = ? ORDER BY c.fecha DESC LIMIT 30`, unidad.id)
+      : null;
+    res.json({ unidad, inventario, dotaciones, fallas, chequeos });
+  }));
+
+  // ---------- Roles y permisos ----------
+  api.get('/modulos', (req, res) => res.json(MODULOS));
+  api.get('/ramas', (req, res) => res.json(RAMAS));
+  const sanitizeRamas = (ramas, esSistema = false) => {
+    const clean = Array.isArray(ramas) ? [...new Set(ramas.filter((x) => ALL_RAMAS.includes(x)))] : [...ALL_RAMAS];
+    if (esSistema && !clean.includes('administracion')) clean.push('administracion');
+    return JSON.stringify(clean);
+  };
+  api.get('/roles', can('roles', 'leer'), wrap(async (req, res) => {
+    const roles = await db.all('SELECT r.*, (SELECT CAST(COUNT(*) AS INTEGER) FROM usuarios u WHERE u.rol_id = r.id) AS usuarios FROM roles r ORDER BY r.id');
+    const perms = await db.all('SELECT * FROM permisos');
+    res.json(roles.map((r) => ({
+      ...r,
+      usuarios: Number(r.usuarios || 0),
+      ramas: parseRamas(r.ramas_json, !!r.sistema),
+      permisos: Object.fromEntries(MODULOS.map((m) => {
+        const p = perms.find((x) => x.rol_id === r.id && x.modulo === m) || {};
+        return [m, { leer: !!p.leer, escribir: !!p.escribir, modificar: !!p.modificar, borrar: !!p.borrar }];
+      })),
+    })));
+  }));
+  const savePermisos = async (rolId, permisos = {}) => {
+    for (const m of MODULOS) {
+      const p = permisos[m] || {};
+      await db.run(
+        `INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?,?,?,?,?,?)
+         ON CONFLICT(rol_id, modulo) DO UPDATE SET leer=excluded.leer, escribir=excluded.escribir, modificar=excluded.modificar, borrar=excluded.borrar`,
+        rolId, m, p.leer ? 1 : 0, p.escribir ? 1 : 0, p.modificar ? 1 : 0, p.borrar ? 1 : 0,
+      );
+    }
+  };
+  api.post('/roles', can('roles', 'escribir'), wrap(async (req, res) => {
+    const nombre = String(req.body.nombre || '').trim();
+    if (!nombre) throw fail(400, 'Nombre requerido');
+    const descripcion = req.body.descripcion != null ? String(req.body.descripcion).trim() || null : null;
+    const ramasJson = req.body.ramas !== undefined ? sanitizeRamas(req.body.ramas, false) : null;
+    const id = await tx(async () => {
+      const r = await db.run('INSERT INTO roles (nombre, descripcion, ramas_json) VALUES (?,?,?)', nombre, descripcion, ramasJson);
+      await savePermisos(Number(r.lastInsertRowid), req.body.permisos);
+      return Number(r.lastInsertRowid);
+    });
+    await audit(req.user, 'crear', 'roles', id, { nombre, descripcion, ramas: req.body.ramas });
+    res.status(201).json({ id });
+  }));
+  api.put('/roles/:id', can('roles', 'modificar'), wrap(async (req, res) => {
+    const rol = await db.get('SELECT * FROM roles WHERE id = ?', req.params.id);
+    if (!rol) throw fail(404, 'No encontrado');
+    const nombre = req.body.nombre !== undefined ? String(req.body.nombre).trim() : rol.nombre;
+    if (!nombre) throw fail(400, 'Nombre requerido');
+    const descripcion = req.body.descripcion !== undefined ? (String(req.body.descripcion).trim() || null) : rol.descripcion;
+    const ramasJson = req.body.ramas !== undefined ? sanitizeRamas(req.body.ramas, !!rol.sistema) : rol.ramas_json;
+    await tx(async () => {
+      await db.run('UPDATE roles SET nombre = ?, descripcion = ?, ramas_json = ? WHERE id = ?', nombre, descripcion, ramasJson, rol.id);
+      if (req.body.permisos) {
+        // Protección: el rol administrador del sistema no puede perder la gestión de roles
+        if (rol.sistema) req.body.permisos.roles = { leer: true, escribir: true, modificar: true, borrar: true };
+        await savePermisos(rol.id, req.body.permisos);
+      }
+    });
+    await audit(req.user, 'modificar', 'roles', rol.id, { nombre, descripcion, ramas: req.body.ramas, permisos_actualizados: !!req.body.permisos });
+    res.json({ ok: true, nombre, descripcion, ramas: parseRamas(ramasJson, !!rol.sistema) });
+  }));
+  api.delete('/roles/:id', can('roles', 'borrar'), wrap(async (req, res) => {
+    const rol = await db.get('SELECT * FROM roles WHERE id = ?', req.params.id);
+    if (!rol) throw fail(404, 'No encontrado');
+    if (rol.sistema) throw fail(400, 'El rol de sistema no se puede eliminar');
+    const used = Number((await db.get('SELECT COUNT(*) AS n FROM usuarios WHERE rol_id = ?', rol.id))?.n || 0);
+    if (used) throw fail(400, 'Hay usuarios con este rol');
+    await db.run('DELETE FROM roles WHERE id = ?', rol.id);
+    await audit(req.user, 'borrar', 'roles', rol.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- Usuarios ----------
+  api.get('/usuarios', can('usuarios', 'leer'), wrap(async (req, res) => {
+    res.json(await db.all(`SELECT u.id, u.username, u.nombre, u.rol_id, u.personal_id, u.activo, u.ultimo_acceso, r.nombre AS rol
+      FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id ORDER BY u.username`));
+  }));
+  api.post('/usuarios', can('usuarios', 'escribir'), wrap(async (req, res) => {
+    const { username, password, nombre, rol_id, personal_id, activo = 1 } = req.body;
+    if (!username) throw fail(400, 'Usuario requerido');
+    const pwErr = validatePasswordStrength(password);
+    if (pwErr) throw fail(400, pwErr);
+    const r = await db.run(
+      'INSERT INTO usuarios (username, password_hash, nombre, rol_id, personal_id, activo) VALUES (?,?,?,?,?,?)',
+      String(username).trim(), bcrypt.hashSync(password, 10), nombre ?? null, rol_id || null, personal_id || null, activo ? 1 : 0,
+    );
+    await audit(req.user, 'crear', 'usuarios', Number(r.lastInsertRowid), { username, rol_id });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  }));
+  api.put('/usuarios/:id', can('usuarios', 'modificar'), wrap(async (req, res) => {
+    const u = await db.get('SELECT * FROM usuarios WHERE id = ?', req.params.id);
+    if (!u) throw fail(404, 'No encontrado');
+    const b = req.body;
+    const personalId = b.personal_id === undefined ? u.personal_id : (b.personal_id || null);
+    const activo = (b.activo ?? u.activo) ? 1 : 0;
+    await db.run(
+      'UPDATE usuarios SET username=?, nombre=?, rol_id=?, personal_id=?, activo=?, intentos_fallidos=0, bloqueado_hasta=NULL WHERE id=?',
+      b.username ?? u.username, b.nombre ?? u.nombre, b.rol_id ?? u.rol_id, personalId, activo, u.id,
+    );
+    if (!activo) await revokeUserSessions(u.id);
+    if (b.password) {
+      const pwErr = validatePasswordStrength(b.password);
+      if (pwErr) throw fail(400, pwErr);
+      await db.run('UPDATE usuarios SET password_hash=? WHERE id=?', bcrypt.hashSync(b.password, 10), u.id);
+      await revokeUserSessions(u.id, u.id === req.user.id ? req.sessionJti : null);
+    }
+    await audit(req.user, 'modificar', 'usuarios', u.id, { ...b, password: b.password ? '***' : undefined });
+    res.json({ ok: true });
+  }));
+  api.delete('/usuarios/:id', can('usuarios', 'borrar'), wrap(async (req, res) => {
+    if (Number(req.params.id) === req.user.id) throw fail(400, 'No puedes eliminar tu propio usuario');
+    await db.run('DELETE FROM usuarios WHERE id = ?', req.params.id);
+    await audit(req.user, 'borrar', 'usuarios', Number(req.params.id));
+    res.json({ ok: true });
+  }));
+
+  // ---------- Chequeos y cuadraturas ----------
+  api.get('/chequeos', can('chequeos', 'leer'), wrap(async (req, res) => {
+    const where = []; const p = [];
+    if (req.query.unidad_id) { where.push('c.unidad_id = ?'); p.push(req.query.unidad_id); }
+    if (req.query.tipo) { where.push('c.tipo = ?'); p.push(req.query.tipo); }
+    if (req.query.resultado) { where.push('c.resultado = ?'); p.push(req.query.resultado); }
+    res.json(await db.all(`SELECT c.*, u.nombre AS unidad, us.nombre AS responsable,
+        (SELECT CAST(COUNT(*) AS INTEGER) FROM chequeo_detalle d WHERE d.chequeo_id = c.id AND d.estado != 'ok') AS observaciones_count
+      FROM chequeos c JOIN unidades u ON u.id = c.unidad_id LEFT JOIN usuarios us ON us.id = c.usuario_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY c.fecha DESC`, ...p));
+  }));
+  api.get('/chequeos/:id', can('chequeos', 'leer'), wrap(async (req, res) => {
+    const c = await getChequeo(req.params.id);
+    if (!c) throw fail(404, 'No encontrado');
+    res.json(c);
+  }));
+  /**
+   * Body: { unidad_id, tipo: 'chequeo'|'cuadratura', observaciones, actualizar_inventario,
+   *         detalles: [{ inventario_id, cantidad_contada, estado: 'ok'|'faltante'|'danado'|'regular', observacion }] }
+   * Genera fallas automáticamente para ítems dañados o faltantes.
+   */
+  api.post('/chequeos', can('chequeos', 'escribir'), wrap(async (req, res) => {
+    const { unidad_id, tipo = 'chequeo', observaciones, detalles = [] } = req.body;
+    const actualizar = req.body.actualizar_inventario ?? tipo === 'cuadratura';
+    const actualizarUbicacion = req.body.actualizar_ubicaciones ?? true;
+    if (!unidad_id) throw fail(400, 'Unidad requerida');
+    const result = await tx(async () => {
+      const ch = await db.run(
+        'INSERT INTO chequeos (unidad_id, usuario_id, fecha, tipo, observaciones) VALUES (?,?,?,?,?)',
+        unidad_id, req.user.id, nowLocal(), tipo, observaciones ?? null,
+      );
+      const chequeoId = Number(ch.lastInsertRowid);
+      const fallasCreadas = [];
+      const cambiosUbicacion = [];
+      let conObs = false;
+      for (const d of detalles) {
+        const inv = await db.get(`SELECT inv.*, i.nombre, i.categoria FROM inventario inv JOIN implementos i ON i.id = inv.implemento_id
+          WHERE inv.id = ? AND inv.unidad_id = ?`, d.inventario_id, unidad_id);
+        if (!inv) continue;
+        const contada = d.cantidad_contada == null || d.cantidad_contada === '' ? inv.cantidad_actual : Number(d.cantidad_contada);
+        let estado = d.estado || 'ok';
+        if (estado === 'ok' && contada < inv.cantidad_esperada) estado = 'faltante';
+        if (estado !== 'ok') conObs = true;
+        const ubAnt = inv.ubicacion ?? null;
+        const ubNueva = d.ubicacion !== undefined ? (String(d.ubicacion ?? '').trim() || null) : ubAnt;
+        const cambioUb = ubNueva !== ubAnt;
+        if (cambioUb) cambiosUbicacion.push({ implemento: inv.nombre, antes: ubAnt || 'Sin asignar', despues: ubNueva || 'Sin asignar' });
+
+        await db.run(
+          `INSERT INTO chequeo_detalle (chequeo_id, inventario_id, implemento, cantidad_esperada, cantidad_contada, estado, observacion, ubicacion_anterior, ubicacion_nueva)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          chequeoId, inv.id, inv.nombre, inv.cantidad_esperada, contada, estado, d.observacion ?? null, ubAnt, ubNueva,
+        );
+        if (actualizar) {
+          const nuevoEstado = estado === 'ok' ? 'bueno' : estado;
+          await db.run(
+            'UPDATE inventario SET cantidad_actual = ?, estado = ?, ubicacion = ? WHERE id = ?',
+            contada, nuevoEstado, actualizarUbicacion ? ubNueva : ubAnt, inv.id,
+          );
+        } else if (actualizarUbicacion && cambioUb) {
+          await db.run('UPDATE inventario SET ubicacion = ? WHERE id = ?', ubNueva, inv.id);
+        }
+        if (estado === 'danado' || estado === 'faltante') {
+          const falta = inv.cantidad_esperada - contada;
+          const categoria = estado === 'faltante' ? 'faltante' : inv.categoria;
+          const severidad = inv.categoria === 'epp' || inv.categoria === 'medico' || (estado === 'danado' && inv.categoria === 'comunicaciones')
+            ? 'alta' : 'media';
+          fallasCreadas.push(await crearFalla({
+            unidad_id, inventario_id: inv.id, chequeo_id: chequeoId, categoria, severidad,
+            titulo: estado === 'faltante' ? `Faltante: ${inv.nombre} (${falta > 0 ? falta : '?'} un.)` : `Dañado: ${inv.nombre}`,
+            descripcion: d.observacion || `Detectado en ${tipo} #${chequeoId}`,
+          }, req.user.id));
+        }
+      }
+      const resultado = conObs ? 'con_observaciones' : 'conforme';
+      await db.run('UPDATE chequeos SET resultado = ? WHERE id = ?', resultado, chequeoId);
+      const detallesCh = await db.all('SELECT implemento, cantidad_esperada, cantidad_contada, estado, observacion, ubicacion_anterior, ubicacion_nueva FROM chequeo_detalle WHERE chequeo_id = ?', chequeoId);
+      const novedades = detallesCh.filter((x) => x.estado !== 'ok' || x.cantidad_contada !== x.cantidad_esperada);
+      const fallasInfo = fallasCreadas.length
+        ? await db.all('SELECT id, titulo, severidad, medida_sugerida FROM fallas WHERE chequeo_id = ?', chequeoId)
+        : [];
+      const uNom = (await db.get('SELECT nombre FROM unidades WHERE id = ?', unidad_id))?.nombre || `Unidad #${unidad_id}`;
+      const revision_id = await escalarRevision({
+        tipo: tipo === 'cuadratura' ? 'cuadratura' : 'chequeo',
+        prioridad: conObs ? (fallasInfo.some((x) => x.severidad === 'alta' || x.severidad === 'critica') ? 'alta' : 'media') : (tipo === 'cuadratura' || cambiosUbicacion.length ? 'media' : 'baja'),
+        unidad_id: Number(unidad_id),
+        referencia_modulo: 'chequeos',
+        referencia_id: chequeoId,
+        titulo: `${tipo === 'cuadratura' ? 'Cuadratura de inventario' : 'Chequeo de postura'} #${chequeoId} · ${uNom}`,
+        resumen: [
+          `${detallesCh.length} ítem(s) revisados`,
+          `${novedades.length} novedad(es)`,
+          `${fallasCreadas.length} falla(s)/faltante(s)`,
+          cambiosUbicacion.length ? `${cambiosUbicacion.length} cambio(s) de cajonera` : null,
+          observaciones ? `Obs: ${observaciones}` : null,
+        ].filter(Boolean).join(' · '),
+        detalle: {
+          chequeo_id: chequeoId,
+          tipo,
+          resultado,
+          observaciones: observaciones ?? null,
+          total_items: detallesCh.length,
+          novedades,
+          cambios_ubicacion: cambiosUbicacion,
+          fallas_generadas: fallasInfo,
+        },
+      }, req.user);
+      return { id: chequeoId, resultado, fallas: fallasCreadas, cambios_ubicacion: cambiosUbicacion.length, revision_id };
+    });
+    await audit(req.user, 'crear', 'chequeos', result.id, { tipo, unidad_id, fallas: result.fallas.length, cambios_ubicacion: result.cambios_ubicacion, revision_id: result.revision_id });
+    res.status(201).json(result);
+  }));
+  api.delete('/chequeos/:id', can('chequeos', 'borrar'), wrap(async (req, res) => {
+    await db.run('DELETE FROM chequeos WHERE id = ?', req.params.id);
+    await audit(req.user, 'borrar', 'chequeos', Number(req.params.id));
+    res.json({ ok: true });
+  }));
+
+  // ---------- Fallas ----------
+  api.get('/fallas', can('fallas', 'leer'), wrap(async (req, res) => {
+    const where = []; const p = [];
+    if (req.query.estado === 'activas') where.push("f.estado != 'cerrada'");
+    else if (req.query.estado) { where.push('f.estado = ?'); p.push(req.query.estado); }
+    if (req.query.unidad_id) { where.push('f.unidad_id = ?'); p.push(req.query.unidad_id); }
+    if (req.query.severidad) { where.push('f.severidad = ?'); p.push(req.query.severidad); }
+    if (req.query.categoria) { where.push('f.categoria = ?'); p.push(req.query.categoria); }
+    res.json(await db.all(`${FALLAS_SQL} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY CASE f.estado WHEN 'abierta' THEN 0 WHEN 'en_reparacion' THEN 1 ELSE 2 END,
+      CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END, f.fecha DESC`, ...p));
+  }));
+  api.get('/fallas/sugerencia', can('fallas', 'leer'), wrap(async (req, res) => {
+    res.json(await sugerirMedida(req.query.categoria, req.query.severidad));
+  }));
+  api.get('/fallas/:id', can('fallas', 'leer'), wrap(async (req, res) => {
+    const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, req.params.id);
+    if (!f) throw fail(404, 'No encontrado');
+    res.json(f);
+  }));
+  api.post('/fallas', can('fallas', 'escribir'), wrap(async (req, res) => {
+    if (!req.body.unidad_id || !req.body.titulo) throw fail(400, 'Unidad y título requeridos');
+    const out = await tx(async () => {
+      const id = await crearFalla(req.body, req.user.id);
+      const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, id);
+      const revision_id = await escalarRevision({
+        tipo: f.categoria === 'faltante' ? 'faltante' : 'falla',
+        prioridad: f.severidad || 'media',
+        unidad_id: f.unidad_id,
+        referencia_modulo: 'fallas',
+        referencia_id: id,
+        titulo: `${f.categoria === 'faltante' ? 'Faltante' : 'Falla'}: ${f.titulo}`,
+        resumen: `${f.unidad}${f.implemento ? ` · ${f.implemento}` : ''} · Severidad ${f.severidad}. Medida: ${f.medida_sugerida}`,
+        detalle: {
+          falla_id: id,
+          unidad: f.unidad,
+          estado_unidad: f.estado_unidad,
+          implemento: f.implemento,
+          categoria: f.categoria,
+          severidad: f.severidad,
+          descripcion: f.descripcion,
+          medida_sugerida: f.medida_sugerida,
+        },
+      }, req.user);
+      return { id, medida_sugerida: f.medida_sugerida, revision_id };
+    });
+    await audit(req.user, 'crear', 'fallas', out.id, { ...req.body, revision_id: out.revision_id });
+    res.status(201).json(out);
+  }));
+  api.put('/fallas/:id', can('fallas', 'modificar'), wrap(async (req, res) => {
+    await assertNoEnRevision(req.user, 'fallas', req.params.id);
+    const f = await db.get('SELECT * FROM fallas WHERE id = ?', req.params.id);
+    if (!f) throw fail(404, 'No encontrado');
+    const data = pick(req.body, ['categoria', 'severidad', 'titulo', 'descripcion', 'medida_sugerida', 'estado', 'resolucion']);
+    if (data.estado === 'cerrada' && f.estado !== 'cerrada') data.fecha_cierre = nowLocal();
+    if (data.estado && data.estado !== 'cerrada') data.fecha_cierre = null;
+    const keys = Object.keys(data);
+    await tx(async () => {
+      if (keys.length) await db.run(`UPDATE fallas SET ${keys.map((k) => `${k}=?`).join(',')} WHERE id=?`, ...Object.values(data), f.id);
+      await recalcularEstadoUnidad(f.unidad_id);
+    });
+    await audit(req.user, 'modificar', 'fallas', f.id, data);
+    res.json({ ok: true });
+  }));
+  api.delete('/fallas/:id', can('fallas', 'borrar'), wrap(async (req, res) => {
+    await assertNoEnRevision(req.user, 'fallas', req.params.id);
+    const f = await db.get('SELECT * FROM fallas WHERE id = ?', req.params.id);
+    if (!f) throw fail(404, 'No encontrado');
+    await tx(async () => {
+      await db.run('DELETE FROM fallas WHERE id = ?', f.id);
+      await recalcularEstadoUnidad(f.unidad_id);
+    });
+    await audit(req.user, 'borrar', 'fallas', f.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- Revisiones / Escalamientos a Supervisor ----------
+  const REV_ORDER = `ORDER BY CASE rv.estado WHEN 'pendiente' THEN 0 WHEN 'en_revision' THEN 1 WHEN 'observado' THEN 2 ELSE 3 END,
+    CASE rv.prioridad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END, rv.fecha DESC, rv.id DESC`;
+
+  api.get('/revisiones/resumen', wrap(async (req, res) => {
+    if (!esSupervisor(req.user)) {
+      const en_revision = Number((await db.get("SELECT COUNT(*) AS n FROM revisiones WHERE reportado_por = ? AND estado = 'en_revision'", req.user.id))?.n || 0);
+      return res.json({ pendiente: 0, en_revision, observado: 0, revisado: 0, activas: en_revision, solo_lectura: true });
+    }
+    const cnt = async (sql) => Number((await db.get(sql))?.n || 0);
+    const pendiente = await cnt("SELECT COUNT(*) AS n FROM revisiones WHERE estado = 'pendiente'");
+    const en_revision = await cnt("SELECT COUNT(*) AS n FROM revisiones WHERE estado = 'en_revision'");
+    const observado = await cnt("SELECT COUNT(*) AS n FROM revisiones WHERE estado = 'observado'");
+    const revisado = await cnt("SELECT COUNT(*) AS n FROM revisiones WHERE estado = 'revisado'");
+    res.json({ pendiente, en_revision, observado, revisado, activas: pendiente + en_revision, solo_lectura: false });
+  }));
+
+  // Roles operativos (Líder de Postura / Brigadista): solo lectura de sus propios ítems actualmente "en_revision"
+  api.get('/revisiones/mias', wrap(async (req, res) => {
+    const rows = await db.all(`${REV_SQL} WHERE rv.reportado_por = ? AND rv.estado = 'en_revision' ${REV_ORDER} LIMIT 100`, req.user.id);
+    res.json(rows.map(hydrateRevision));
+  }));
+
+  api.get('/revisiones', can('revisiones', 'leer'), wrap(async (req, res) => {
+    // Si el rol tiene leer pero NO modificar (rol operativo), solo puede ver sus propios ítems en revisión
+    if (!esSupervisor(req.user)) {
+      const rows = await db.all(`${REV_SQL} WHERE rv.reportado_por = ? AND rv.estado = 'en_revision' ${REV_ORDER} LIMIT 100`, req.user.id);
+      return res.json(rows.map(hydrateRevision));
+    }
+    const where = []; const p = [];
+    if (req.query.estado === 'pendientes') where.push("rv.estado IN ('pendiente','en_revision')");
+    else if (req.query.estado) { where.push('rv.estado = ?'); p.push(req.query.estado); }
+    if (req.query.tipo) { where.push('rv.tipo = ?'); p.push(req.query.tipo); }
+    if (req.query.prioridad) { where.push('rv.prioridad = ?'); p.push(req.query.prioridad); }
+    if (req.query.unidad_id) { where.push('rv.unidad_id = ?'); p.push(req.query.unidad_id); }
+    if (req.query.rol) { where.push('LOWER(COALESCE(rv.reportado_rol,\'\')) LIKE LOWER(?)'); p.push(`%${req.query.rol}%`); }
+    if (req.query.q) {
+      const like = `%${req.query.q}%`;
+      where.push("(LOWER(COALESCE(rv.titulo,'')) LIKE LOWER(?) OR LOWER(COALESCE(rv.resumen,'')) LIKE LOWER(?) OR LOWER(COALESCE(rv.reportado_nombre,'')) LIKE LOWER(?) OR LOWER(COALESCE(rv.reportado_rol,'')) LIKE LOWER(?))");
+      p.push(like, like, like, like);
+    }
+    const rows = await db.all(`${REV_SQL} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ${REV_ORDER} LIMIT 300`, ...p);
+    res.json(rows.map(hydrateRevision));
+  }));
+
+  api.get('/revisiones/:id', wrap(async (req, res) => {
+    const row = await db.get(`${REV_SQL} WHERE rv.id = ?`, req.params.id);
+    if (!row) throw fail(404, 'No encontrado');
+    if (!esSupervisor(req.user) && !(row.reportado_por === req.user.id && row.estado === 'en_revision')) {
+      throw fail(403, 'Solo puede ver sus propios ítems mientras se encuentran en revisión por Supervisor');
+    }
+    res.json(hydrateRevision(row));
+  }));
+
+  api.put('/revisiones/:id', can('revisiones', 'modificar'), wrap(async (req, res) => {
+    const row = await db.get('SELECT * FROM revisiones WHERE id = ?', req.params.id);
+    if (!row) throw fail(404, 'No encontrado');
+    const estado = req.body.estado || row.estado;
+    if (!['pendiente', 'en_revision', 'revisado', 'observado'].includes(estado)) throw fail(400, 'Estado inválido');
+    const comentario = req.body.comentario_supervisor !== undefined ? (String(req.body.comentario_supervisor).trim() || null) : row.comentario_supervisor;
+    const fechaRev = estado === 'pendiente' ? null : nowLocal();
+    const revPor = estado === 'pendiente' ? null : req.user.id;
+    await tx(async () => {
+      await db.run(
+        'UPDATE revisiones SET estado = ?, comentario_supervisor = ?, revisado_por = ?, fecha_revision = ? WHERE id = ?',
+        estado, comentario, revPor, fechaRev, row.id,
+      );
+      if (estado !== row.estado && row.reportado_por) {
+        const supNombre = req.user.nombre || req.user.username;
+        const msg = `Tu reporte #${row.id} cambió de "${ESTADO_REV_LABEL[row.estado] || row.estado}" a "${ESTADO_REV_LABEL[estado] || estado}" por ${supNombre}.${comentario ? ` Comentario: ${comentario}` : ''}`;
+        await db.run(
+          'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+          row.reportado_por, row.id, `Cambio de estatus: ${row.titulo}`, msg, row.estado, estado, nowLocal(),
+        );
+      }
+    });
+    await audit(req.user, 'revisar', 'revisiones', row.id, { estado_anterior: row.estado, estado, comentario_supervisor: comentario });
+    res.json(hydrateRevision(await db.get(`${REV_SQL} WHERE rv.id = ?`, row.id)));
+  }));
+
+  api.delete('/revisiones/:id', can('revisiones', 'borrar'), wrap(async (req, res) => {
+    const r = await db.run('DELETE FROM revisiones WHERE id = ?', req.params.id);
+    if (!r.changes) throw fail(404, 'No encontrado');
+    await audit(req.user, 'borrar', 'revisiones', Number(req.params.id));
+    res.json({ ok: true });
+  }));
+
+  // ---------- Notificaciones informativas (solo lectura para el usuario) ----------
+  api.get('/notificaciones', wrap(async (req, res) => {
+    const items = await db.all('SELECT * FROM notificaciones WHERE usuario_id = ? ORDER BY leida ASC, id DESC LIMIT 60', req.user.id);
+    const no_leidas = Number((await db.get('SELECT COUNT(*) AS n FROM notificaciones WHERE usuario_id = ? AND leida = 0', req.user.id))?.n || 0);
+    res.json({ no_leidas, items });
+  }));
+  api.put('/notificaciones/leer-todas', wrap(async (req, res) => {
+    await db.run('UPDATE notificaciones SET leida = 1 WHERE usuario_id = ? AND leida = 0', req.user.id);
+    res.json({ ok: true });
+  }));
+  api.put('/notificaciones/:id/leer', wrap(async (req, res) => {
+    await db.run('UPDATE notificaciones SET leida = 1 WHERE id = ? AND usuario_id = ?', req.params.id, req.user.id);
+    res.json({ ok: true });
+  }));
+
+  // ---------- Dashboard / alertas ----------
+  api.get('/dashboard', wrap(async (req, res) => {
+    const n = async (sql, ...p) => Number((await db.get(sql, ...p))?.n || 0);
+    const alertas = [];
+    const hoy = todayDate(0);
+    const limite30 = todayDate(30);
+    const fallas = await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada'
+      ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`);
+    for (const f of fallas) alertas.push({ tipo: 'falla', nivel: f.severidad, titulo: `${f.unidad}: ${f.titulo}`, detalle: f.medida_sugerida, ref: f.id, unidad_id: f.unidad_id });
+    for (const v of await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
+        JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
+        WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? ORDER BY inv.fecha_vencimiento`, limite30)) {
+      const vencido = v.fecha_vencimiento < hoy;
+      alertas.push({ tipo: 'vencimiento', nivel: vencido ? 'alta' : 'media', titulo: `${v.unidad}: ${v.implemento} ${vencido ? 'VENCIDO' : 'vence'} ${v.fecha_vencimiento}`,
+        detalle: 'Programar reemplazo o recertificación del implemento.', ref: v.id, unidad_id: v.unidad_id });
+    }
+    for (const v of await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
+        JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
+        WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? ORDER BY v.fecha_vencimiento`, limite30)) {
+      const vencido = v.fecha_vencimiento < hoy;
+      alertas.push({ tipo: 'vestimenta', nivel: vencido ? 'alta' : 'media', titulo: `${v.persona}: ${v.prenda} ${vencido ? 'VENCIDA' : 'vence'} ${v.fecha_vencimiento}`,
+        detalle: 'Gestionar reposición de la prenda con bodega.', ref: v.id, personal_id: v.personal_id });
+    }
+    for (const d of await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
+        WHERE inv.cantidad_actual != inv.cantidad_esperada GROUP BY u.id, u.nombre`)) {
+      alertas.push({ tipo: 'cuadratura', nivel: 'media', titulo: `${d.unidad}: ${d.n} ítem(s) descuadrados`,
+        detalle: 'Realizar cuadratura de inventario y regularizar diferencias.', unidad_id: d.unidad_id });
+    }
+    const isSup = esSupervisor(req.user);
+    if (isSup) {
+      for (const rv of await db.all(`${REV_SQL} WHERE rv.estado IN ('pendiente','en_revision')
+          ORDER BY CASE rv.prioridad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END, rv.fecha DESC LIMIT 15`)) {
+        alertas.unshift({
+          tipo: 'revision',
+          nivel: rv.prioridad,
+          titulo: `[Revisión Supervisor] ${rv.titulo} (${rv.reportado_rol}: ${rv.reportado_nombre})`,
+          detalle: rv.resumen || 'Pendiente de revisión por supervisor.',
+          ref: rv.id,
+          unidad_id: rv.unidad_id,
+        });
+      }
+    } else {
+      for (const nt of await db.all('SELECT * FROM notificaciones WHERE usuario_id = ? AND leida = 0 ORDER BY id DESC LIMIT 10', req.user.id)) {
+        alertas.unshift({
+          tipo: 'notificacion',
+          nivel: nt.estado_nuevo === 'observado' ? 'alta' : 'baja',
+          titulo: `🔔 ${nt.titulo}`,
+          detalle: nt.mensaje,
+          ref: nt.id,
+        });
+      }
+    }
+    res.json({
+      totales: {
+        cuarteles: await n('SELECT COUNT(*) AS n FROM cuarteles'),
+        unidades: await n('SELECT COUNT(*) AS n FROM unidades'),
+        operativas: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa'"),
+        con_observaciones: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones'"),
+        fuera_de_servicio: await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio'"),
+        personal: await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1'),
+        items: await n('SELECT COALESCE(SUM(cantidad_actual),0) AS n FROM inventario'),
+        fallas_abiertas: await n("SELECT COUNT(*) AS n FROM fallas WHERE estado != 'cerrada'"),
+        revisiones_pendientes: isSup
+          ? await n("SELECT COUNT(*) AS n FROM revisiones WHERE estado IN ('pendiente','en_revision')")
+          : await n("SELECT COUNT(*) AS n FROM revisiones WHERE reportado_por = ? AND estado = 'en_revision'", req.user.id),
+      },
+      alertas,
+      ultimos_chequeos: await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
+        JOIN unidades u ON u.id = c.unidad_id ORDER BY c.fecha DESC LIMIT 8`),
+    });
+  }));
+
+  api.get('/auditoria', can('auditoria', 'leer'), wrap(async (req, res) => {
+    const where = []; const p = [];
+    if (req.query.modulo) { where.push('modulo = ?'); p.push(req.query.modulo); }
+    if (req.query.accion) { where.push('accion = ?'); p.push(req.query.accion); }
+    if (req.query.usuario) { where.push("LOWER(COALESCE(username,'')) LIKE LOWER(?)"); p.push(`%${req.query.usuario}%`); }
+    if (req.query.desde) { where.push('SUBSTR(fecha, 1, 10) >= ?'); p.push(String(req.query.desde).slice(0, 10)); }
+    if (req.query.hasta) { where.push('SUBSTR(fecha, 1, 10) <= ?'); p.push(String(req.query.hasta).slice(0, 10)); }
+    if (req.query.q) {
+      where.push("(LOWER(COALESCE(username,'')) LIKE LOWER(?) OR LOWER(COALESCE(modulo,'')) LIKE LOWER(?) OR LOWER(COALESCE(accion,'')) LIKE LOWER(?) OR LOWER(COALESCE(detalle,'')) LIKE LOWER(?))");
+      const like = `%${req.query.q}%`;
+      p.push(like, like, like, like);
+    }
+    const limit = Math.min(Math.max(Number(req.query.limit) || 300, 1), 1000);
+    res.json(await db.all(`SELECT * FROM auditoria ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ?`, ...p, limit));
+  }));
+
+  // ---------- Excel (exportación, plantillas e importación masiva) ----------
+  const excel = express.Router();
+  const rawUpload = express.raw({ type: '*/*', limit: '15mb' });
+  const sendXlsx = (res, filename, buf) => {
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buf);
+  };
+  const invImportOpts = (q) => ({
+    unidad_id: q.unidad_id || null,
+    crear_implementos: q.crear_implementos !== '0',
+    crear_unidades: q.crear_unidades === '1',
+    modo: q.modo === 'insertar' ? 'insertar' : 'actualizar',
+  });
+
+  excel.get('/inventario/plantilla', can('inventario', 'leer'), wrap(async (req, res) => {
+    sendXlsx(res, 'plantilla-inventario.xlsx', await buildInventarioExcel([], { plantilla: true }));
+  }));
+  excel.get('/inventario/exportar', can('inventario', 'leer'), wrap(async (req, res) => {
+    const cfg = RESOURCES.inventario;
+    const where = []; const params = [];
+    for (const [q, col] of Object.entries(cfg.filters || {})) {
+      if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
+    }
+    cfg.extraWhere?.(req.query, where, params);
+    const rows = await db.all(`${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${cfg.order}`, ...params);
+    const stamp = todayDate(0);
+    sendXlsx(res, `inventario-${stamp}.xlsx`, await buildInventarioExcel(rows));
+  }));
+  excel.post('/inventario/preview', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
+    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query), req.user.permisos);
+    res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
+  }));
+  excel.post('/inventario/importar', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
+    const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query), req.user.permisos);
+    res.status(201).json(await executeInventarioImport(plan, req.user));
+  }));
+
+  excel.get('/implementos/plantilla', can('implementos', 'leer'), wrap(async (req, res) => {
+    sendXlsx(res, 'plantilla-implementos.xlsx', await buildImplementosExcel([], { plantilla: true }));
+  }));
+  excel.get('/implementos/exportar', can('implementos', 'leer'), wrap(async (req, res) => {
+    const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
+    const rows = await db.all(
+      `${RESOURCES.implementos.list} ${where} ORDER BY ${RESOURCES.implementos.order}`,
+      ...(req.query.categoria ? [req.query.categoria] : []),
+    );
+    const stamp = todayDate(0);
+    sendXlsx(res, `implementos-${stamp}.xlsx`, await buildImplementosExcel(rows));
+  }));
+  excel.post('/implementos/preview', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
+    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
+    res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
+  }));
+  excel.post('/implementos/importar', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
+    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
+    res.status(201).json(await executeImplementosImport(plan, req.user));
+  }));
+  api.use('/excel', excel);
+
+  // ---------- PDF ----------
+  const pdf = express.Router();
+  pdf.use(can('reportes', 'leer'));
+  api.use('/pdf', pdf);
+
+  const unidadOr404 = async (id) => {
+    const u = await db.get('SELECT u.*, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', id);
+    if (!u) throw fail(404, 'Unidad no encontrada');
+    return u;
+  };
+  const estadoColor = (v) => ({ danado: '#b91c1c', faltante: '#b91c1c', regular: '#b45309', critica: '#b91c1c', alta: '#c2410c' }[v]);
+
+  const buildInvPdfSpec = async (includeUnidad) => {
+    const campos = await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', 'inventario');
+    const lbl = (k, fb) => campos.find((c) => c.clave === k)?.etiqueta || fb;
+    const customs = campos.filter((c) => !c.sistema);
+    const cols = [
+      ...(includeUnidad ? [{ header: lbl('unidad', 'Unidad'), key: 'unidad', width: 78 }] : []),
+      { header: lbl('ubicacion', 'Cajonera / Ubic.'), key: 'ubicacion', width: 82 },
+      { header: 'Cód.', key: 'implemento_codigo', width: 46 },
+      { header: lbl('implemento', 'Implemento'), key: 'implemento', width: 125 },
+      { header: lbl('categoria', 'Categoría'), key: 'categoria', width: 64 },
+      { header: lbl('cantidad_esperada', 'Esp.'), key: 'cantidad_esperada', width: 34 },
+      { header: lbl('cantidad_actual', 'Act.'), key: 'cantidad_actual', width: 34 },
+      { header: lbl('diferencia', 'Dif.'), key: 'diferencia', width: 32, color: (v) => (v ? '#b91c1c' : '#15803d') },
+      { header: lbl('estado', 'Estado'), key: 'estado', width: 52, color: estadoColor },
+      { header: lbl('numero_serie', 'Serie'), key: 'numero_serie', width: 64 },
+      { header: lbl('fecha_vencimiento', 'Vence'), key: 'fecha_vencimiento', width: 58 },
+      ...customs.map((c) => ({ header: c.etiqueta, key: c.clave, width: 68 })),
+    ];
+    const mapRow = (raw) => {
+      const r = parseExtrasRow(raw);
+      const exVals = Object.fromEntries(customs.map((c) => [c.clave, c.tipo === 'checkbox' ? (r.extras?.[c.clave] ? 'Sí' : 'No') : (r.extras?.[c.clave] ?? '-')]));
+      return { ...r, ...exVals };
+    };
+    return { cols, mapRow };
+  };
+
+  pdf.get('/inventario', wrap(async (req, res) => {
+    const cfg = RESOURCES.inventario;
+    const where = []; const params = [];
+    for (const [q, col] of Object.entries(cfg.filters || {})) {
+      if (req.query[q]) { where.push(`${col} = ?`); params.push(req.query[q]); }
+    }
+    cfg.extraWhere?.(req.query, where, params);
+    const items = await db.all(`${cfg.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY u.nombre, COALESCE(inv.ubicacion, '~'), i.nombre`, ...params);
+    const { cols, mapRow } = await buildInvPdfSpec(!req.query.unidad_id);
+    const totalEsp = items.reduce((a, x) => a + (Number(x.cantidad_esperada) || 0), 0);
+    const totalAct = items.reduce((a, x) => a + (Number(x.cantidad_actual) || 0), 0);
+    const desc = items.filter((x) => x.diferencia !== 0).length;
+    const uFiltro = req.query.unidad_id ? await db.get('SELECT nombre, codigo FROM unidades WHERE id = ?', req.query.unidad_id) : null;
+    const titulo = uFiltro ? `Inventario Completo · ${uFiltro.nombre}` : 'Inventario Completo por Unidad';
+    pdfResponse(res, `inventario-${todayDate(0)}.pdf`, titulo, (doc) => {
+      kv(doc, [
+        ...(uFiltro ? [['Unidad', `${uFiltro.nombre} (${uFiltro.codigo || '-'})`]] : [['Alcance', 'Todas las unidades']]),
+        ...(req.query.ubicacion ? [['Cajonera / Ubicación', req.query.ubicacion]] : []),
+        ...(req.query.categoria ? [['Categoría', req.query.categoria]] : []),
+        ...(req.query.estado ? [['Estado', req.query.estado]] : []),
+        ['Resumen', `${items.length} registro(s) · Esperado: ${totalEsp} · Actual: ${totalAct} · Descuadrados: ${desc}`],
+      ]);
+      table(doc, cols, items.map(mapRow));
+      firmas(doc, ['Encargado de Unidad', 'Supervisor']);
+    }, { landscape: true });
+  }));
+
+  pdf.get('/inventario/:unidadId', wrap(async (req, res) => {
+    const u = await unidadOr404(req.params.unidadId);
+    const items = await db.all(`${RESOURCES.inventario.list} WHERE inv.unidad_id = ? ORDER BY COALESCE(inv.ubicacion, '~'), i.categoria, i.nombre`, u.id);
+    const { cols, mapRow } = await buildInvPdfSpec(false);
+    const totalEsp = items.reduce((a, x) => a + (Number(x.cantidad_esperada) || 0), 0);
+    const totalAct = items.reduce((a, x) => a + (Number(x.cantidad_actual) || 0), 0);
+    const desc = items.filter((x) => x.diferencia !== 0).length;
+    pdfResponse(res, `inventario-${u.codigo || u.id}.pdf`, `Inventario Completo de Unidad ${u.nombre}`, (doc) => {
+      kv(doc, [
+        ['Unidad', `${u.nombre} (${u.codigo || '-'}) · Patente: ${u.patente || '-'}`],
+        ['Cuartel / Tipo / Estado', `${u.cuartel || '-'} · ${u.tipo || '-'} · ${u.estado || '-'}`],
+        ['Resumen', `${items.length} ítem(s) · Esperado: ${totalEsp} · Actual: ${totalAct} · Descuadrados: ${desc}`],
+      ]);
+      table(doc, cols, items.map(mapRow));
+      firmas(doc, ['Encargado de Unidad', 'Supervisor']);
+    }, { landscape: true });
+  }));
+
+  pdf.get('/implementos', wrap(async (req, res) => {
+    const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
+    const items = await db.all(
+      `${RESOURCES.implementos.list} ${where} ORDER BY i.categoria, i.nombre`,
+      ...(req.query.categoria ? [req.query.categoria] : []),
+    );
+    const campos = await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', 'implementos');
+    const lbl = (k, fb) => campos.find((c) => c.clave === k)?.etiqueta || fb;
+    const customs = campos.filter((c) => !c.sistema);
+    const cols = [
+      { header: lbl('codigo', 'Código'), key: 'codigo', width: 65 },
+      { header: lbl('nombre', 'Nombre'), key: 'nombre', width: 150 },
+      { header: lbl('categoria', 'Categoría'), key: 'categoria', width: 85 },
+      { header: lbl('vida_util_meses', 'Vida útil (m)'), key: 'vida_util_meses', width: 65 },
+      { header: lbl('descripcion', 'Descripción'), key: 'descripcion', width: 175 },
+      ...customs.map((c) => ({ header: c.etiqueta, key: c.clave, width: 80 })),
+    ];
+    pdfResponse(res, `inventario-general-${todayDate(0)}.pdf`, 'Inventario General de Implementos', (doc) => {
+      kv(doc, [
+        ...(req.query.categoria ? [['Categoría', req.query.categoria]] : [['Categoría', 'Todas']]),
+        ['Total de registros', String(items.length)],
+      ]);
+      table(doc, cols, items.map((raw) => {
+        const r = parseExtrasRow(raw);
+        const exVals = Object.fromEntries(customs.map((c) => [c.clave, c.tipo === 'checkbox' ? (r.extras?.[c.clave] ? 'Sí' : 'No') : (r.extras?.[c.clave] ?? '-')]));
+        return { ...r, ...exVals };
+      }));
+    }, { landscape: customs.length > 0 });
+  }));
+
+  pdf.get('/chequeo/:id', wrap(async (req, res) => {
+    const c = await getChequeo(req.params.id);
+    if (!c) throw fail(404, 'No encontrado');
+    const titulo = c.tipo === 'cuadratura' ? 'Acta de Cuadratura de Inventario' : 'Informe de Revisión y Chequeo';
+    const cambiosUb = c.detalles.filter((d) => (d.ubicacion_nueva || null) !== (d.ubicacion_anterior || null));
+    pdfResponse(res, `${c.tipo}-${c.id}.pdf`, titulo, (doc) => {
+      kv(doc, [['N°', String(c.id)], ['Unidad', c.unidad], ['Fecha', c.fecha], ['Responsable', c.responsable],
+        ['Resultado', c.resultado === 'conforme' ? 'CONFORME' : 'CON OBSERVACIONES'], ['Observaciones', c.observaciones]]);
+      table(doc, [
+        { header: 'Cajonera / Ubic.', key: 'ubic_txt', width: 120, color: (v, r) => (r.cambio_ub ? '#1d4ed8' : null) },
+        { header: 'Implemento', key: 'implemento', width: 190 },
+        { header: 'Esperado', key: 'cantidad_esperada', width: 55 },
+        { header: 'Contado', key: 'cantidad_contada', width: 55 },
+        { header: 'Dif.', key: 'dif', width: 42, color: (v) => (v ? '#b91c1c' : '#15803d') },
+        { header: 'Estado', key: 'estado', width: 65, color: estadoColor },
+        { header: 'Observación', key: 'observacion', width: 160 },
+      ], c.detalles.map((d) => {
+        const cambio_ub = (d.ubicacion_nueva || null) !== (d.ubicacion_anterior || null);
+        const ubic_txt = cambio_ub
+          ? `${d.ubicacion_anterior || 'Sin asignar'} → ${d.ubicacion_nueva || 'Sin asignar'}`
+          : (d.ubicacion_nueva || d.ubicacion_anterior || '-');
+        return { ...d, dif: d.cantidad_contada - d.cantidad_esperada, cambio_ub, ubic_txt };
+      }));
+      if (cambiosUb.length) {
+        doc.font('Helvetica-Bold').fontSize(10.5).text('Cambios de cajonera / ubicación registrados').font('Helvetica').fontSize(9).moveDown(0.25);
+        for (const d of cambiosUb) doc.text(`• ${d.implemento}: ${d.ubicacion_anterior || 'Sin asignar'} → ${d.ubicacion_nueva || 'Sin asignar'}`).moveDown(0.15);
+        doc.moveDown(0.4);
+      }
+      if (c.fallas.length) {
+        doc.font('Helvetica-Bold').fontSize(10.5).text('Fallas generadas y medidas sugeridas').font('Helvetica').fontSize(9).moveDown(0.25);
+        for (const f of c.fallas) doc.text(`• [${f.severidad.toUpperCase()}] ${f.titulo} → ${f.medida_sugerida}`).moveDown(0.15);
+      }
+      firmas(doc, ['Revisado por', 'Encargado de Unidad', 'V°B° Supervisor']);
+    }, { landscape: true });
+  }));
+
+  pdf.get('/falla/:id', wrap(async (req, res) => {
+    const f = await db.get(`${FALLAS_SQL} WHERE f.id = ?`, req.params.id);
+    if (!f) throw fail(404, 'No encontrado');
+    pdfResponse(res, `falla-${f.id}.pdf`, `Reporte de Falla N° ${f.id}`, (doc) => {
+      kv(doc, [['Unidad', f.unidad], ['Implemento', f.implemento], ['Categoría', f.categoria], ['Severidad', f.severidad.toUpperCase()],
+        ['Estado', f.estado], ['Fecha reporte', f.fecha], ['Reportado por', f.reportado], ['Fecha cierre', f.fecha_cierre]]);
+      doc.font('Helvetica-Bold').text('Título').font('Helvetica').text(f.titulo).moveDown(0.5);
+      doc.font('Helvetica-Bold').text('Descripción').font('Helvetica').text(f.descripcion || '-').moveDown(0.5);
+      doc.font('Helvetica-Bold').fillColor('#b91c1c').text('Medida sugerida').fillColor('#000').font('Helvetica').text(f.medida_sugerida || '-').moveDown(0.5);
+      doc.font('Helvetica-Bold').text('Resolución').font('Helvetica').text(f.resolucion || '-');
+      firmas(doc, ['Reportado por', 'Responsable de reparación']);
+    });
+  }));
+
+  pdf.get('/fallas', wrap(async (req, res) => {
+    const rows = await db.all(`${FALLAS_SQL} ${req.query.todas ? '' : "WHERE f.estado != 'cerrada'"} ORDER BY f.fecha DESC`);
+    pdfResponse(res, 'fallas.pdf', req.query.todas ? 'Historial de Fallas' : 'Fallas Activas', (doc) => {
+      table(doc, [
+        { header: 'N°', key: 'id', width: 30 }, { header: 'Fecha', key: 'fecha', width: 70 }, { header: 'Unidad', key: 'unidad', width: 75 },
+        { header: 'Falla', key: 'titulo', width: 120 }, { header: 'Sev.', key: 'severidad', width: 45, color: estadoColor },
+        { header: 'Estado', key: 'estado', width: 55 }, { header: 'Medida sugerida', key: 'medida_sugerida', width: 120 },
+      ], rows);
+    });
+  }));
+
+  pdf.get('/dotacion/:unidadId', wrap(async (req, res) => {
+    const u = await unidadOr404(req.params.unidadId);
+    const rows = await db.all(`SELECT d.*, p.rut, p.rango, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, p.telefono
+      FROM dotaciones d JOIN personal p ON p.id = d.personal_id WHERE d.unidad_id = ? ORDER BY d.turno, p.apellido`, u.id);
+    pdfResponse(res, `dotacion-${u.codigo || u.id}.pdf`, `Dotación de ${u.nombre}`, (doc) => {
+      kv(doc, [['Unidad', u.nombre], ['Cuartel', u.cuartel], ['Estado', u.estado]]);
+      table(doc, [
+        { header: 'Turno', key: 'turno', width: 60 }, { header: 'RUT', key: 'rut', width: 75 }, { header: 'Nombre', key: 'persona', width: 130 },
+        { header: 'Rango', key: 'rango', width: 70 }, { header: 'Función', key: 'funcion', width: 95 }, { header: 'Teléfono', key: 'telefono', width: 85 },
+      ], rows);
+    });
+  }));
+
+  pdf.get('/vestimenta/:personalId', wrap(async (req, res) => {
+    const p = await db.get('SELECT p.*, c.nombre AS cuartel FROM personal p LEFT JOIN cuarteles c ON c.id = p.cuartel_id WHERE p.id = ?', req.params.personalId);
+    if (!p) throw fail(404, 'No encontrado');
+    const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ?', p.id);
+    pdfResponse(res, `vestimenta-${p.id}.pdf`, 'Ficha de Vestimenta Personal', (doc) => {
+      kv(doc, [['Nombre', `${p.nombre} ${p.apellido || ''}`], ['RUT', p.rut], ['Rango / Cargo', `${p.rango || '-'} / ${p.cargo || '-'}`], ['Cuartel', p.cuartel]]);
+      table(doc, [
+        { header: 'Prenda', key: 'prenda', width: 140 }, { header: 'Tipo', key: 'tipo', width: 70 }, { header: 'Talla', key: 'talla', width: 45 },
+        { header: 'Cant.', key: 'cantidad', width: 40 }, { header: 'Entrega', key: 'fecha_entrega', width: 70 },
+        { header: 'Vence', key: 'fecha_vencimiento', width: 70 }, { header: 'Estado', key: 'estado', width: 80, color: estadoColor },
+      ], rows);
+      firmas(doc, ['Recibe conforme', 'Entrega']);
+    });
+  }));
+
+  pdf.get('/revision/:id', wrap(async (req, res) => {
+    const rv = hydrateRevision(await db.get(`${REV_SQL} WHERE rv.id = ?`, req.params.id));
+    if (!rv) throw fail(404, 'No encontrado');
+    if (!esSupervisor(req.user) && !(rv.reportado_por === req.user.id && rv.estado === 'en_revision')) {
+      throw fail(403, 'Sin permiso para exportar esta revisión');
+    }
+    pdfResponse(res, `revision-${rv.id}.pdf`, `Acta de Escalamiento y Revisión N° ${rv.id}`, (doc) => {
+      kv(doc, [
+        ['Tipo', rv.tipo.replaceAll('_', ' ')],
+        ['Prioridad', String(rv.prioridad || 'media').toUpperCase()],
+        ['Estado revisión', rv.estado.replaceAll('_', ' ')],
+        ['Unidad', rv.unidad || 'General / Múltiples unidades'],
+        ['Reportado por', `${rv.reportado_nombre || '-'} (${rv.reportado_rol || '-'})`],
+        ['Fecha evento', rv.fecha],
+        ['Revisado por', rv.revisado_nombre || 'Pendiente'],
+        ['Fecha revisión', rv.fecha_revision || '-'],
+      ]);
+      doc.font('Helvetica-Bold').text('Evento reportado').font('Helvetica').text(rv.titulo).moveDown(0.5);
+      doc.font('Helvetica-Bold').text('Resumen de lo ocurrido').font('Helvetica').text(rv.resumen || '-').moveDown(0.5);
+      if (rv.detalle) {
+        doc.font('Helvetica-Bold').text('Detalle registrado').font('Helvetica').fontSize(9);
+        if (Array.isArray(rv.detalle.novedades) && rv.detalle.novedades.length) {
+          for (const n of rv.detalle.novedades) {
+            doc.text(`• ${n.implemento}: esperado ${n.cantidad_esperada}, contado ${n.cantidad_contada} (${n.estado})${n.observacion ? ' — ' + n.observacion : ''}`);
+          }
+        } else if (Array.isArray(rv.detalle.traslados) && rv.detalle.traslados.length) {
+          if (rv.detalle.motivo) doc.text(`Motivo: ${rv.detalle.motivo}`).moveDown(0.2);
+          for (const t of rv.detalle.traslados) {
+            doc.text(`• ${t.implemento} (x${t.cantidad_actual ?? 1}): ${t.origen} → ${t.destino}`);
+          }
+        } else if (rv.detalle.antes && rv.detalle.despues) {
+          doc.text(`Antes: esperado ${rv.detalle.antes.cantidad_esperada}, actual ${rv.detalle.antes.cantidad_actual}, estado ${rv.detalle.antes.estado}`);
+          doc.text(`Después: esperado ${rv.detalle.despues.cantidad_esperada}, actual ${rv.detalle.despues.cantidad_actual}, estado ${rv.detalle.despues.estado}`);
+        } else if (rv.detalle.medida_sugerida) {
+          doc.text(`Descripción: ${rv.detalle.descripcion || '-'}`);
+          doc.text(`Medida sugerida: ${rv.detalle.medida_sugerida}`);
+        } else {
+          doc.text(JSON.stringify(rv.detalle, null, 2).slice(0, 1500));
+        }
+        doc.fontSize(10).moveDown(0.5);
+      }
+      doc.font('Helvetica-Bold').text('Comentario / Resolución del Supervisor').font('Helvetica').text(rv.comentario_supervisor || 'Sin comentarios aún.');
+      firmas(doc, ['Reportado por', 'Supervisor Revisor']);
+    });
+  }));
+
+  pdf.get('/unidades', wrap(async (req, res) => {
+    const rows = await db.all(RESOURCES.unidades.list + ' ORDER BY c.nombre, u.nombre');
+    pdfResponse(res, 'unidades.pdf', 'Estado de Unidades', (doc) => {
+      table(doc, [
+        { header: 'Código', key: 'codigo', width: 60 }, { header: 'Unidad', key: 'nombre', width: 120 }, { header: 'Cuartel', key: 'cuartel', width: 100 },
+        { header: 'Tipo', key: 'tipo', width: 60 }, { header: 'Estado', key: 'estado', width: 105, color: (v) => (v === 'fuera_de_servicio' ? '#b91c1c' : v === 'con_observaciones' ? '#b45309' : '#15803d') },
+        { header: 'Fallas', key: 'fallas_abiertas', width: 70 },
+      ], rows);
+    });
+  }));
+
+  // ---------- Frontend estático (producción) ----------
+  const dist = path.join(__dirname, '..', '..', 'frontend', 'dist');
+  if (fs.existsSync(dist)) {
+    app.use('/assets', express.static(path.join(dist, 'assets'), { maxAge: '1y', immutable: true }));
+    app.use(express.static(dist, { index: false }));
+    app.get(/^\/(?!api).*/, (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(dist, 'index.html'));
+    });
+  }
+  return app;
+}
+
+async function getChequeo(id) {
+  const c = await db.get(`SELECT c.*, u.nombre AS unidad, us.nombre AS responsable FROM chequeos c JOIN unidades u ON u.id = c.unidad_id
+    LEFT JOIN usuarios us ON us.id = c.usuario_id WHERE c.id = ?`, id);
+  if (!c) return null;
+  c.detalles = await db.all("SELECT * FROM chequeo_detalle WHERE chequeo_id = ? ORDER BY COALESCE(ubicacion_nueva, ubicacion_anterior, '~'), implemento", id);
+  c.fallas = await db.all('SELECT * FROM fallas WHERE chequeo_id = ?', id);
+  return c;
+}

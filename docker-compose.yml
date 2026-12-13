@@ -1,0 +1,21 @@
+services:
+  iup-sistema:
+    build: .
+    container_name: iup-sistema
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 5001
+      # Para usar Supabase en Docker, defina DATABASE_URL en .env
+    ports:
+      - "5001:5001"
+    volumes:
+      - postura_data:/app/backend/data
+      - postura_backups:/app/backend/backups
+
+volumes:
+  postura_data:
+  postura_backups:

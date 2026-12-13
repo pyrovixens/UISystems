@@ -1,0 +1,648 @@
+import ExcelJS from 'exceljs';
+import { db, tx, audit } from './db.js';
+import { escalarRevision } from './revisiones.js';
+
+const CATEGORIAS_VALIDAS = ['herramienta', 'epp', 'comunicaciones', 'medico', 'vehiculo', 'mobiliario', 'otro'];
+const ESTADOS_VALIDOS = ['bueno', 'regular', 'danado', 'faltante'];
+
+const normKey = (s) => String(s ?? '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().trim()
+  .replace(/[^a-z0-9]+/g, '_')
+  .replace(/^_|_$/g, '');
+
+const normText = (s) => String(s ?? '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().trim();
+
+const cellVal = (v) => {
+  if (v == null) return '';
+  if (v instanceof Date) return v;
+  if (typeof v === 'object') {
+    if ('result' in v) return cellVal(v.result);
+    if (Array.isArray(v.richText)) return v.richText.map((x) => x.text).join('');
+    if ('text' in v) return String(v.text);
+  }
+  return v;
+};
+
+function parseFecha(raw) {
+  if (raw == null || raw === '') return { ok: true, value: null };
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    const y = raw.getUTCFullYear();
+    const m = String(raw.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(raw.getUTCDate()).padStart(2, '0');
+    return { ok: true, value: `${y}-${m}-${d}` };
+  }
+  const s = String(raw).trim();
+  if (!s) return { ok: true, value: null };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return { ok: true, value: s };
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    const [, dd, mm, yyyy] = dmy;
+    return { ok: true, value: `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}` };
+  }
+  return { ok: false, error: `Fecha inválida "${s}" (use AAAA-MM-DD o DD/MM/AAAA)` };
+}
+
+function parseIntOpt(raw) {
+  if (raw == null || raw === '') return { ok: true, value: null };
+  const n = Number(String(raw).trim().replace(',', '.'));
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) return { ok: false, error: `Cantidad inválida "${raw}"` };
+  return { ok: true, value: n };
+}
+
+function parseCategoria(raw, fallback = 'herramienta') {
+  const n = normText(raw);
+  if (!n) return fallback;
+  if (CATEGORIAS_VALIDAS.includes(n)) return n;
+  if (n.includes('epp') || n.includes('protec')) return 'epp';
+  if (n.includes('comunic') || n.includes('radio')) return 'comunicaciones';
+  if (n.includes('medic') || n.includes('botiquin') || n.includes('salud')) return 'medico';
+  if (n.includes('vehic') || n.includes('carro') || n.includes('bomba')) return 'vehiculo';
+  if (n.includes('mobil') || n.includes('ofic')) return 'mobiliario';
+  if (n.includes('herram')) return 'herramienta';
+  return 'otro';
+}
+
+function parseEstado(raw) {
+  const n = normText(raw);
+  if (!n || n === 'ok' || n === 'operativo' || n === 'optimo') return { ok: true, value: 'bueno' };
+  if (n === 'danado' || n === 'malo' || n === 'averiado' || n === 'roto') return { ok: true, value: 'danado' };
+  if (ESTADOS_VALIDOS.includes(n)) return { ok: true, value: n };
+  return { ok: false, error: `Estado inválido "${raw}" (use bueno, regular, danado o faltante)` };
+}
+
+function parseCsvLines(text) {
+  const clean = text.replace(/^\uFEFF/, '');
+  const firstLine = clean.split(/\r?\n/).find((l) => l.trim()) || '';
+  const semi = (firstLine.match(/;/g) || []).length;
+  const comma = (firstLine.match(/,/g) || []).length;
+  const delim = semi > comma ? ';' : ',';
+
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"' && clean[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else field += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delim) {
+      row.push(field); field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && clean[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      rows.push(row); row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length || row.length) { row.push(field); rows.push(row); }
+  return rows;
+}
+
+export async function parseSpreadsheetBuffer(buffer, filename = '') {
+  if (!buffer || !buffer.length) throw Object.assign(new Error('Archivo vacío'), { status: 400 });
+  const isZip = buffer[0] === 0x50 && buffer[1] === 0x4b;
+  const isCsv = !isZip && (filename.toLowerCase().endsWith('.csv') || filename.toLowerCase().endsWith('.txt'));
+
+  let matrix = [];
+  if (isCsv) {
+    matrix = parseCsvLines(buffer.toString('utf8'));
+  } else {
+    const wb = new ExcelJS.Workbook();
+    try {
+      await wb.xlsx.load(buffer);
+    } catch {
+      // Fallback: si no es XLSX válido, intentar como CSV UTF-8
+      matrix = parseCsvLines(buffer.toString('utf8'));
+    }
+    if (!matrix.length) {
+      const ws = wb.worksheets[0];
+      if (!ws) throw Object.assign(new Error('El archivo Excel no contiene hojas'), { status: 400 });
+      ws.eachRow({ includeEmpty: false }, (r, rowNum) => {
+        const vals = [];
+        for (let c = 1; c <= r.cellCount; c++) vals.push(cellVal(r.getCell(c).value));
+        matrix.push({ __row: rowNum, vals });
+      });
+    }
+  }
+
+  if (!matrix.length) throw Object.assign(new Error('El archivo no contiene filas'), { status: 400 });
+
+  // Normalizar a { __row, vals }
+  const normalized = matrix.map((m, idx) => (Array.isArray(m) ? { __row: idx + 1, vals: m } : m));
+  const headerEntry = normalized.find((r) => r.vals.some((v) => String(v ?? '').trim() !== ''));
+  if (!headerEntry) throw Object.assign(new Error('No se encontró fila de encabezados'), { status: 400 });
+
+  const headers = headerEntry.vals.map(normKey);
+  const startIdx = normalized.indexOf(headerEntry) + 1;
+  const out = [];
+  for (let i = startIdx; i < normalized.length; i++) {
+    const { __row, vals } = normalized[i];
+    if (!vals.some((v) => v != null && String(v).trim() !== '')) continue;
+    const obj = { __row };
+    headers.forEach((h, colIdx) => { if (h) obj[h] = vals[colIdx] ?? ''; });
+    out.push(obj);
+  }
+  return out;
+}
+
+const pickAlias = (row, aliases) => {
+  for (const a of aliases) {
+    const v = row[a];
+    if (v != null && String(v).trim() !== '') return v;
+  }
+  return '';
+};
+
+function styleHeader(ws) {
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  const headerRow = ws.getRow(1);
+  headerRow.height = 24;
+  headerRow.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F2937' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left' };
+  });
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columnCount } };
+}
+
+const getCustomCampos = (ambito) => db.all('SELECT clave, etiqueta, tipo FROM inventario_campos WHERE ambito = ? AND sistema = 0 ORDER BY orden ASC, id ASC', ambito);
+const parseExtras = (raw) => {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  try { return JSON.parse(raw) || {}; } catch { return {}; }
+};
+
+// ===================== Exportación y Plantilla: Inventario =====================
+export async function buildInventarioExcel(rows, { plantilla = false } = {}) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'IUP Sistema';
+  wb.created = new Date();
+
+  const customCols = await getCustomCampos('inventario');
+  const ws = wb.addWorksheet('Inventario');
+  const cols = [
+    { header: 'unidad_codigo', key: 'unidad_codigo', width: 15 },
+    { header: 'unidad_nombre', key: 'unidad_nombre', width: 22 },
+    { header: 'implemento_codigo', key: 'implemento_codigo', width: 18 },
+    { header: 'implemento_nombre', key: 'implemento_nombre', width: 30 },
+    { header: 'categoria', key: 'categoria', width: 16 },
+    { header: 'cantidad_esperada', key: 'cantidad_esperada', width: 18 },
+    { header: 'cantidad_actual', key: 'cantidad_actual', width: 16 },
+    ...(plantilla ? [] : [{ header: 'diferencia', key: 'diferencia', width: 12 }]),
+    { header: 'estado', key: 'estado', width: 14 },
+    { header: 'numero_serie', key: 'numero_serie', width: 18 },
+    { header: 'fecha_vencimiento', key: 'fecha_vencimiento', width: 18 },
+    { header: 'ubicacion', key: 'ubicacion', width: 22 },
+    ...customCols.map((c) => ({ header: c.etiqueta, key: c.clave, width: 20 })),
+  ];
+  ws.columns = cols;
+  styleHeader(ws);
+
+  const unidades = await db.all('SELECT u.codigo, u.nombre, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id ORDER BY u.nombre');
+  const implementos = await db.all('SELECT codigo, nombre, categoria FROM implementos ORDER BY nombre');
+
+  if (plantilla) {
+    const u0 = unidades[0] || { codigo: 'B-1', nombre: 'Bomba B-1' };
+    ws.addRow({
+      unidad_codigo: u0.codigo || '', unidad_nombre: u0.nombre,
+      implemento_codigo: 'H-001', implemento_nombre: 'Manguera 52 mm x 15 m', categoria: 'herramienta',
+      cantidad_esperada: 10, cantidad_actual: 10, estado: 'bueno',
+      numero_serie: '', fecha_vencimiento: '', ubicacion: 'Cajonera izquierda',
+    });
+    ws.addRow({
+      unidad_codigo: u0.codigo || '', unidad_nombre: u0.nombre,
+      implemento_codigo: 'E-900', implemento_nombre: 'Linterna táctica LED', categoria: 'epp',
+      cantidad_esperada: 4, cantidad_actual: 4, estado: 'bueno',
+      numero_serie: 'LT-001', fecha_vencimiento: '2028-06-30', ubicacion: 'Cabina',
+    });
+  } else {
+    for (const r of rows) {
+      const ex = parseExtras(r.extras || r.extras_json);
+      const customVals = Object.fromEntries(customCols.map((c) => [c.clave, ex[c.clave] ?? '']));
+      const row = ws.addRow({
+        unidad_codigo: r.unidad_codigo || '',
+        unidad_nombre: r.unidad || '',
+        implemento_codigo: r.implemento_codigo || '',
+        implemento_nombre: r.implemento || '',
+        categoria: r.categoria || '',
+        cantidad_esperada: r.cantidad_esperada ?? 0,
+        cantidad_actual: r.cantidad_actual ?? 0,
+        diferencia: r.diferencia ?? 0,
+        estado: r.estado || 'bueno',
+        numero_serie: r.numero_serie || '',
+        fecha_vencimiento: r.fecha_vencimiento || '',
+        ubicacion: r.ubicacion || '',
+        ...customVals,
+      });
+      if (r.diferencia) row.getCell('diferencia').font = { bold: true, color: { argb: 'FFB91C1C' } };
+      if (r.estado === 'danado' || r.estado === 'faltante') row.getCell('estado').font = { bold: true, color: { argb: 'FFB91C1C' } };
+      else if (r.estado === 'regular') row.getCell('estado').font = { bold: true, color: { argb: 'FFB45309' } };
+      else if (r.estado === 'bueno') row.getCell('estado').font = { color: { argb: 'FF15803D' } };
+    }
+  }
+
+  // Hoja de referencia
+  const ref = wb.addWorksheet('Referencia');
+  ref.columns = [
+    { header: 'Unidades (Código)', key: 'u_cod', width: 18 },
+    { header: 'Unidades (Nombre)', key: 'u_nom', width: 24 },
+    { header: 'Cuartel', key: 'u_cua', width: 20 },
+    { header: 'Categorías válidas', key: 'cat', width: 20 },
+    { header: 'Estados válidos', key: 'est', width: 18 },
+    { header: 'Inventario general (Código)', key: 'i_cod', width: 22 },
+    { header: 'Inventario general (Implemento)', key: 'i_nom', width: 32 },
+  ];
+  styleHeader(ref);
+  const maxLen = Math.max(unidades.length, CATEGORIAS_VALIDAS.length, ESTADOS_VALIDOS.length, implementos.length);
+  for (let i = 0; i < maxLen; i++) {
+    ref.addRow({
+      u_cod: unidades[i]?.codigo || '',
+      u_nom: unidades[i]?.nombre || '',
+      u_cua: unidades[i]?.cuartel || '',
+      cat: CATEGORIAS_VALIDAS[i] || '',
+      est: ESTADOS_VALIDOS[i] || '',
+      i_cod: implementos[i]?.codigo || '',
+      i_nom: implementos[i]?.nombre || '',
+    });
+  }
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// ===================== Importación: Inventario =====================
+export async function planInventarioImport(buffer, filename, opts = {}, userPerms = {}) {
+  const rawRows = await parseSpreadsheetBuffer(buffer, filename);
+  const defaultUnidadId = opts.unidad_id ? Number(opts.unidad_id) : null;
+  const crearImplementos = opts.crear_implementos !== false && !!userPerms.implementos?.escribir;
+  const crearUnidades = opts.crear_unidades === true && !!userPerms.unidades?.escribir;
+  const modo = opts.modo === 'insertar' ? 'insertar' : 'actualizar';
+  const puedeModificar = !!userPerms.inventario?.modificar;
+
+  const unidades = await db.all('SELECT id, codigo, nombre FROM unidades');
+  const implementos = await db.all('SELECT id, codigo, nombre, categoria FROM implementos');
+  const invExistente = await db.all("SELECT id, unidad_id, implemento_id, COALESCE(numero_serie, '') AS serie FROM inventario");
+
+  const uById = new Map(unidades.map((u) => [u.id, u]));
+  const uByCod = new Map(unidades.filter((u) => u.codigo).map((u) => [normText(u.codigo), u]));
+  const uByNom = new Map(unidades.map((u) => [normText(u.nombre), u]));
+
+  const iByCod = new Map(implementos.filter((i) => i.codigo).map((i) => [normText(i.codigo), i]));
+  const iByNom = new Map(implementos.map((i) => [normText(i.nombre), i]));
+
+  const invByKey = new Map(invExistente.map((x) => [`${x.unidad_id}|${x.implemento_id}|${normText(x.serie)}`, x.id]));
+  const customCols = await getCustomCampos('inventario');
+
+  const nuevasUnidadesMap = new Map();
+  const nuevosImplementosMap = new Map();
+  const filas = [];
+
+  for (const r of rawRows) {
+    const errores = [];
+    const uCod = String(pickAlias(r, ['unidad_codigo', 'cod_unidad', 'codigo_unidad'])).trim();
+    const uNom = String(pickAlias(r, ['unidad_nombre', 'unidad', 'nombre_unidad', 'vehiculo', 'carro', 'oficina'])).trim();
+    const iCod = String(pickAlias(r, ['implemento_codigo', 'cod_implemento', 'codigo_implemento', 'codigo', 'sku'])).trim();
+    const iNom = String(pickAlias(r, ['implemento_nombre', 'implemento', 'nombre_implemento', 'nombre', 'item', 'articulo', 'equipo', 'descripcion'])).trim();
+    const catRaw = pickAlias(r, ['categoria', 'tipo', 'rubro']);
+    const espRaw = pickAlias(r, ['cantidad_esperada', 'esperada', 'esperado', 'cant_esperada', 'dotacion', 'objetivo']);
+    const actRaw = pickAlias(r, ['cantidad_actual', 'actual', 'cantidad', 'cant_actual', 'stock', 'existencia', 'cant']);
+    const estRaw = pickAlias(r, ['estado', 'condicion']);
+    const serie = String(pickAlias(r, ['numero_serie', 'serie', 'n_serie', 'nro_serie', 'serial'])).trim() || null;
+    const vencRaw = pickAlias(r, ['fecha_vencimiento', 'vencimiento', 'vence', 'caducidad']);
+    const ubicacion = String(pickAlias(r, ['ubicacion', 'compartimento', 'cajonera', 'bodega', 'sector'])).trim() || null;
+
+    // Resolver unidad
+    let unidad = (uCod && uByCod.get(normText(uCod))) || (uNom && uByNom.get(normText(uNom))) || null;
+    let unidadNuevaKey = null;
+    let unidadNuevaData = null;
+    if (!unidad && !uCod && !uNom && defaultUnidadId) {
+      unidad = uById.get(defaultUnidadId) || null;
+    }
+    if (!unidad) {
+      if (crearUnidades && (uNom || uCod)) {
+        unidadNuevaKey = normText(uCod || uNom);
+        unidadNuevaData = { key: unidadNuevaKey, codigo: uCod || null, nombre: uNom || uCod };
+      } else {
+        errores.push(uNom || uCod ? `Unidad "${uNom || uCod}" no existe` : 'Falta unidad (indique en el archivo o elija unidad por defecto)');
+      }
+    }
+
+    // Resolver implemento
+    const implemento = (iCod && iByCod.get(normText(iCod))) || (iNom && iByNom.get(normText(iNom))) || null;
+    const categoria = parseCategoria(catRaw, implemento?.categoria || 'herramienta');
+    let impNuevoKey = null;
+    let impNuevoData = null;
+    if (!implemento) {
+      if (!iNom && !iCod) {
+        errores.push('Falta nombre o código del implemento');
+      } else if (crearImplementos && iNom) {
+        impNuevoKey = normText(iCod || iNom);
+        impNuevoData = { key: impNuevoKey, codigo: iCod || null, nombre: iNom, categoria };
+      } else {
+        errores.push(`Implemento "${iNom || iCod}" no existe en inventario general`);
+      }
+    }
+
+    // Cantidades
+    const esp = parseIntOpt(espRaw);
+    const act = parseIntOpt(actRaw);
+    if (!esp.ok) errores.push(esp.error);
+    if (!act.ok) errores.push(act.error);
+    const cantidad_esperada = esp.value ?? act.value ?? 1;
+    const cantidad_actual = act.value ?? esp.value ?? 1;
+
+    // Estado y fecha
+    const est = parseEstado(estRaw);
+    if (!est.ok) errores.push(est.error);
+    const venc = parseFecha(vencRaw);
+    if (!venc.ok) errores.push(venc.error);
+
+    let accion = 'crear';
+    let existing_id = null;
+    if (!errores.length && modo === 'actualizar' && unidad && implemento) {
+      const k = `${unidad.id}|${implemento.id}|${normText(serie || '')}`;
+      if (invByKey.has(k)) {
+        if (puedeModificar) { accion = 'actualizar'; existing_id = invByKey.get(k); }
+        else errores.push('El registro ya existe y no tiene permiso para modificar inventario');
+      }
+    }
+
+    // Solo registrar nuevas unidades/implementos si la fila completa es válida
+    if (!errores.length) {
+      if (unidadNuevaData && !nuevasUnidadesMap.has(unidadNuevaKey)) nuevasUnidadesMap.set(unidadNuevaKey, unidadNuevaData);
+      if (impNuevoData && !nuevosImplementosMap.has(impNuevoKey)) nuevosImplementosMap.set(impNuevoKey, impNuevoData);
+    } else {
+      unidadNuevaKey = null;
+      impNuevoKey = null;
+    }
+
+    const extras = {};
+    for (const c of customCols) {
+      const val = pickAlias(r, [c.clave, normKey(c.etiqueta)]);
+      if (val !== '') extras[c.clave] = String(val).trim();
+    }
+
+    filas.push({
+      fila: r.__row,
+      accion: errores.length ? 'error' : accion,
+      motivo: errores.join('; '),
+      existing_id,
+      unidad_id: unidad?.id ?? null,
+      unidad_nueva_key: unidadNuevaKey,
+      unidad_label: unidad ? unidad.nombre : (uNom || uCod || '-'),
+      implemento_id: implemento?.id ?? null,
+      implemento_nuevo_key: impNuevoKey,
+      implemento_label: implemento ? implemento.nombre : (iNom || iCod || '-'),
+      categoria,
+      cantidad_esperada,
+      cantidad_actual,
+      estado: est.ok ? est.value : 'bueno',
+      numero_serie: serie,
+      fecha_vencimiento: venc.ok ? venc.value : null,
+      ubicacion,
+      extras,
+    });
+  }
+
+  const validas = filas.filter((f) => f.accion !== 'error');
+  const resumen = {
+    total: filas.length,
+    validas: validas.length,
+    errores: filas.length - validas.length,
+    a_crear: filas.filter((f) => f.accion === 'crear').length,
+    a_actualizar: filas.filter((f) => f.accion === 'actualizar').length,
+    nuevos_implementos: nuevosImplementosMap.size,
+    nuevas_unidades: nuevasUnidadesMap.size,
+  };
+
+  return {
+    resumen,
+    filas,
+    nuevas_unidades: [...nuevasUnidadesMap.values()],
+    nuevos_implementos: [...nuevosImplementosMap.values()],
+  };
+}
+
+export async function executeInventarioImport(plan, user) {
+  const validas = plan.filas.filter((f) => f.accion !== 'error');
+  if (!validas.length) throw Object.assign(new Error('No hay filas válidas para importar'), { status: 400 });
+
+  const stats = await tx(async () => {
+    const createdUnits = new Map();
+    for (const u of plan.nuevas_unidades) {
+      const r = await db.run('INSERT INTO unidades (codigo, nombre, tipo, estado) VALUES (?, ?, ?, ?)', u.codigo, u.nombre, 'vehiculo', 'operativa');
+      createdUnits.set(u.key, Number(r.lastInsertRowid));
+    }
+
+    const createdImps = new Map();
+    for (const imp of plan.nuevos_implementos) {
+      const r = await db.run('INSERT INTO implementos (codigo, nombre, categoria) VALUES (?, ?, ?)', imp.codigo, imp.nombre, imp.categoria);
+      createdImps.set(imp.key, Number(r.lastInsertRowid));
+    }
+
+    let creados = 0;
+    let actualizados = 0;
+    for (const f of validas) {
+      const unidadId = f.unidad_id ?? createdUnits.get(f.unidad_nueva_key);
+      const impId = f.implemento_id ?? createdImps.get(f.implemento_nuevo_key);
+      const hasExtras = f.extras && Object.keys(f.extras).length > 0;
+      if (f.accion === 'actualizar' && f.existing_id) {
+        let merged = null;
+        if (hasExtras) {
+          const prev = parseExtras((await db.get('SELECT extras_json FROM inventario WHERE id = ?', f.existing_id))?.extras_json);
+          merged = JSON.stringify({ ...prev, ...f.extras });
+        }
+        await db.run(`UPDATE inventario
+          SET cantidad_esperada = ?, cantidad_actual = ?, estado = ?, fecha_vencimiento = ?, ubicacion = ?, extras_json = COALESCE(?, extras_json)
+          WHERE id = ?`, f.cantidad_esperada, f.cantidad_actual, f.estado, f.fecha_vencimiento, f.ubicacion, merged, f.existing_id);
+        actualizados++;
+      } else {
+        await db.run(`INSERT INTO inventario
+          (unidad_id, implemento_id, cantidad_esperada, cantidad_actual, numero_serie, estado, fecha_vencimiento, ubicacion, extras_json)
+          VALUES (?,?,?,?,?,?,?,?,?)`,
+          unidadId, impId, f.cantidad_esperada, f.cantidad_actual, f.numero_serie, f.estado, f.fecha_vencimiento, f.ubicacion, hasExtras ? JSON.stringify(f.extras) : null);
+        creados++;
+      }
+    }
+    return {
+      creados,
+      actualizados,
+      implementos_creados: createdImps.size,
+      unidades_creadas: createdUnits.size,
+      errores: plan.resumen.errores,
+      unidad_ids: [...new Set(validas.map((f) => f.unidad_id ?? createdUnits.get(f.unidad_nueva_key)).filter(Boolean))],
+      muestra: validas.slice(0, 15).map((f) => ({
+        unidad: f.unidad_label,
+        implemento: f.implemento_label,
+        accion: f.accion,
+        cantidad_esperada: f.cantidad_esperada,
+        cantidad_actual: f.cantidad_actual,
+        estado: f.estado,
+      })),
+    };
+  });
+
+  const revision_id = await escalarRevision({
+    tipo: 'importacion_inventario',
+    prioridad: stats.errores > 0 ? 'alta' : 'media',
+    unidad_id: stats.unidad_ids.length === 1 ? stats.unidad_ids[0] : null,
+    referencia_modulo: 'inventario',
+    titulo: `Carga masiva Excel: ${stats.creados} nuevo(s), ${stats.actualizados} actualizado(s)`,
+    resumen: [
+      `${stats.creados} creados`,
+      `${stats.actualizados} actualizados`,
+      stats.implementos_creados ? `${stats.implementos_creados} implemento(s) nuevos` : null,
+      stats.unidades_creadas ? `${stats.unidades_creadas} unidad(es) nuevas` : null,
+      stats.errores ? `${stats.errores} fila(s) con error omitidas` : null,
+    ].filter(Boolean).join(' · '),
+    detalle: {
+      creados: stats.creados,
+      actualizados: stats.actualizados,
+      implementos_creados: stats.implementos_creados,
+      unidades_creadas: stats.unidades_creadas,
+      errores: stats.errores,
+      muestra: stats.muestra,
+    },
+  }, user);
+
+  const publicStats = {
+    creados: stats.creados,
+    actualizados: stats.actualizados,
+    implementos_creados: stats.implementos_creados,
+    unidades_creadas: stats.unidades_creadas,
+    errores: stats.errores,
+    revision_id,
+  };
+  await audit(user, 'importar_excel', 'inventario', null, publicStats);
+  return { ok: true, ...publicStats };
+}
+
+// ===================== Exportación, Plantilla e Importación: Catálogo de Implementos =====================
+export async function buildImplementosExcel(rows, { plantilla = false } = {}) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'IUP Sistema';
+  const ws = wb.addWorksheet('Implementos');
+  ws.columns = [
+    { header: 'codigo', key: 'codigo', width: 16 },
+    { header: 'nombre', key: 'nombre', width: 32 },
+    { header: 'categoria', key: 'categoria', width: 18 },
+    { header: 'vida_util_meses', key: 'vida_util_meses', width: 18 },
+    { header: 'descripcion', key: 'descripcion', width: 38 },
+  ];
+  styleHeader(ws);
+
+  if (plantilla) {
+    ws.addRow({ codigo: 'H-101', nombre: 'Llave de copla', categoria: 'herramienta', vida_util_meses: 60, descripcion: 'Acero forjado' });
+    ws.addRow({ codigo: 'E-102', nombre: 'Guantes de rescate', categoria: 'epp', vida_util_meses: 24, descripcion: 'Certificados EN 388' });
+  } else {
+    for (const r of rows) {
+      ws.addRow({
+        codigo: r.codigo || '', nombre: r.nombre, categoria: r.categoria || 'herramienta',
+        vida_util_meses: r.vida_util_meses ?? '', descripcion: r.descripcion || '',
+      });
+    }
+  }
+
+  const ref = wb.addWorksheet('Referencia');
+  ref.columns = [{ header: 'Categorías válidas', key: 'cat', width: 22 }];
+  styleHeader(ref);
+  for (const c of CATEGORIAS_VALIDAS) ref.addRow({ cat: c });
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+export async function planImplementosImport(buffer, filename, opts = {}, userPerms = {}) {
+  const rawRows = await parseSpreadsheetBuffer(buffer, filename);
+  const modo = opts.modo === 'insertar' ? 'insertar' : 'actualizar';
+  const puedeModificar = !!userPerms.implementos?.modificar;
+  const existentes = await db.all('SELECT id, codigo, nombre FROM implementos');
+  const byCod = new Map(existentes.filter((i) => i.codigo).map((i) => [normText(i.codigo), i]));
+  const byNom = new Map(existentes.map((i) => [normText(i.nombre), i]));
+
+  const seenCod = new Set();
+  const seenNom = new Set();
+  const filas = [];
+  for (const r of rawRows) {
+    const errores = [];
+    const codigo = String(pickAlias(r, ['codigo', 'cod', 'sku', 'implemento_codigo'])).trim() || null;
+    const nombre = String(pickAlias(r, ['nombre', 'implemento', 'implemento_nombre', 'item', 'articulo'])).trim();
+    const categoria = parseCategoria(pickAlias(r, ['categoria', 'tipo', 'rubro']), 'herramienta');
+    const vida = parseIntOpt(pickAlias(r, ['vida_util_meses', 'vida_util', 'meses']));
+    const descripcion = String(pickAlias(r, ['descripcion', 'detalle', 'observacion'])).trim() || null;
+
+    if (!nombre) errores.push('Falta nombre del implemento');
+    if (!vida.ok) errores.push(vida.error);
+    if (codigo && seenCod.has(normText(codigo))) errores.push(`Código "${codigo}" duplicado dentro del archivo`);
+    if (nombre && seenNom.has(normText(nombre))) errores.push(`Nombre "${nombre}" duplicado dentro del archivo`);
+    if (codigo) seenCod.add(normText(codigo));
+    if (nombre) seenNom.add(normText(nombre));
+
+    let accion = 'crear';
+    let existing_id = null;
+    const match = (codigo && byCod.get(normText(codigo))) || (nombre && byNom.get(normText(nombre))) || null;
+    if (!errores.length && match) {
+      if (modo === 'actualizar') {
+        if (puedeModificar) { accion = 'actualizar'; existing_id = match.id; }
+        else errores.push('Ya existe y no tiene permiso para modificar');
+      } else {
+        errores.push(`Ya existe "${match.nombre}" en inventario general`);
+      }
+    }
+
+    filas.push({
+      fila: r.__row,
+      accion: errores.length ? 'error' : accion,
+      motivo: errores.join('; '),
+      existing_id,
+      codigo,
+      nombre: nombre || '-',
+      categoria,
+      vida_util_meses: vida.ok ? vida.value : null,
+      descripcion,
+    });
+  }
+
+  const validas = filas.filter((f) => f.accion !== 'error');
+  return {
+    resumen: {
+      total: filas.length,
+      validas: validas.length,
+      errores: filas.length - validas.length,
+      a_crear: filas.filter((f) => f.accion === 'crear').length,
+      a_actualizar: filas.filter((f) => f.accion === 'actualizar').length,
+    },
+    filas,
+  };
+}
+
+export async function executeImplementosImport(plan, user) {
+  const validas = plan.filas.filter((f) => f.accion !== 'error');
+  if (!validas.length) throw Object.assign(new Error('No hay filas válidas para importar'), { status: 400 });
+
+  const stats = await tx(async () => {
+    let creados = 0;
+    let actualizados = 0;
+    for (const f of validas) {
+      if (f.accion === 'actualizar' && f.existing_id) {
+        await db.run('UPDATE implementos SET codigo = COALESCE(?, codigo), nombre = ?, categoria = ?, vida_util_meses = ?, descripcion = ? WHERE id = ?',
+          f.codigo, f.nombre, f.categoria, f.vida_util_meses, f.descripcion, f.existing_id);
+        actualizados++;
+      } else {
+        await db.run('INSERT INTO implementos (codigo, nombre, categoria, vida_util_meses, descripcion) VALUES (?,?,?,?,?)',
+          f.codigo, f.nombre, f.categoria, f.vida_util_meses, f.descripcion);
+        creados++;
+      }
+    }
+    return { creados, actualizados, errores: plan.resumen.errores };
+  });
+
+  await audit(user, 'importar_excel', 'implementos', null, stats);
+  return { ok: true, ...stats };
+}

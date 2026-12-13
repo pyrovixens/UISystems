@@ -1,0 +1,97 @@
+import { todayDate } from './db.js';
+
+// Definición declarativa de recursos CRUD. Compatible con SQLite y PostgreSQL (Supabase).
+export const RESOURCES = {
+  cuarteles: {
+    alias: 'c',
+    table: 'cuarteles',
+    fields: ['codigo', 'nombre', 'direccion', 'telefono'],
+    required: ['nombre'],
+    list: 'SELECT c.*, (SELECT CAST(COUNT(*) AS INTEGER) FROM unidades u WHERE u.cuartel_id = c.id) AS total_unidades FROM cuarteles c',
+    order: 'c.nombre',
+  },
+  unidades: {
+    alias: 'u',
+    table: 'unidades',
+    fields: ['cuartel_id', 'codigo', 'nombre', 'tipo', 'patente', 'estado', 'observaciones'],
+    required: ['nombre'],
+    list: `SELECT u.*, c.nombre AS cuartel,
+            (SELECT CAST(COUNT(*) AS INTEGER) FROM fallas f WHERE f.unidad_id = u.id AND f.estado != 'cerrada') AS fallas_abiertas
+           FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id`,
+    order: 'u.nombre',
+    filters: { cuartel_id: 'u.cuartel_id', estado: 'u.estado', tipo: 'u.tipo' },
+  },
+  implementos: {
+    alias: 'i',
+    table: 'implementos',
+    fields: ['codigo', 'nombre', 'categoria', 'descripcion', 'vida_util_meses', 'extras_json'],
+    required: ['nombre'],
+    list: 'SELECT i.* FROM implementos i',
+    order: 'i.nombre',
+    filters: { categoria: 'i.categoria' },
+  },
+  inventario: {
+    alias: 'inv',
+    table: 'inventario',
+    fields: ['unidad_id', 'implemento_id', 'cantidad_esperada', 'cantidad_actual', 'numero_serie', 'estado', 'fecha_vencimiento', 'ubicacion', 'extras_json'],
+    required: ['unidad_id', 'implemento_id'],
+    list: `SELECT inv.*, u.codigo AS unidad_codigo, u.nombre AS unidad, i.codigo AS implemento_codigo, i.nombre AS implemento, i.categoria,
+            (inv.cantidad_actual - inv.cantidad_esperada) AS diferencia,
+            CASE WHEN EXISTS(SELECT 1 FROM revisiones rv WHERE rv.referencia_modulo = 'inventario' AND rv.referencia_id = inv.id AND rv.estado = 'en_revision') THEN 1 ELSE 0 END AS en_revision_supervisor
+           FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id`,
+    order: "u.nombre, COALESCE(inv.ubicacion, '~'), i.nombre",
+    filters: { unidad_id: 'inv.unidad_id', estado: 'inv.estado', categoria: 'i.categoria', ubicacion: 'inv.ubicacion' },
+    extraWhere: (query, where, params) => {
+      if (query.descuadrados === '1') where.push('inv.cantidad_actual != inv.cantidad_esperada');
+      if (query.por_vencer === '1') {
+        where.push('inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ?');
+        params.push(todayDate(30));
+      }
+    },
+  },
+  personal: {
+    alias: 'p',
+    table: 'personal',
+    fields: ['rut', 'nombre', 'apellido', 'cargo', 'rango', 'cuartel_id', 'telefono', 'email', 'activo'],
+    required: ['nombre'],
+    list: 'SELECT p.*, c.nombre AS cuartel FROM personal p LEFT JOIN cuarteles c ON c.id = p.cuartel_id',
+    order: 'p.apellido, p.nombre',
+    filters: { cuartel_id: 'p.cuartel_id' },
+  },
+  dotaciones: {
+    alias: 'd',
+    table: 'dotaciones',
+    fields: ['unidad_id', 'personal_id', 'turno', 'funcion', 'fecha_inicio', 'fecha_fin'],
+    required: ['unidad_id', 'personal_id'],
+    list: `SELECT d.*, u.nombre AS unidad, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rango
+           FROM dotaciones d JOIN unidades u ON u.id = d.unidad_id JOIN personal p ON p.id = d.personal_id`,
+    order: 'u.nombre, d.turno',
+    filters: { unidad_id: 'd.unidad_id', personal_id: 'd.personal_id' },
+  },
+  prendas: {
+    alias: 'pr',
+    table: 'prendas',
+    fields: ['nombre', 'tipo', 'descripcion', 'vida_util_meses'],
+    required: ['nombre'],
+    list: 'SELECT pr.* FROM prendas pr',
+    order: 'pr.nombre',
+  },
+  vestimenta: {
+    alias: 'v',
+    table: 'vestimenta',
+    fields: ['personal_id', 'prenda_id', 'talla', 'cantidad', 'fecha_entrega', 'fecha_vencimiento', 'estado'],
+    required: ['personal_id', 'prenda_id'],
+    list: `SELECT v.*, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda
+           FROM vestimenta v JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id`,
+    order: 'p.apellido, pr.nombre',
+    filters: { personal_id: 'v.personal_id' },
+  },
+  reglas: {
+    alias: 'r',
+    table: 'reglas_medidas',
+    fields: ['categoria', 'severidad', 'medida', 'estado_unidad'],
+    required: ['medida'],
+    list: 'SELECT r.* FROM reglas_medidas r',
+    order: 'r.categoria, r.severidad',
+  },
+};

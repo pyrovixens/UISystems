@@ -1,0 +1,349 @@
+import React, { useState, useEffect, useRef } from 'react';
+import ReactDOM from 'react-dom/client';
+import { BrowserRouter, Routes, Route, NavLink, Navigate, useNavigate, useLocation, useSearchParams } from 'react-router-dom';
+import './styles.css';
+import { AuthProvider, useAuth } from './auth.jsx';
+import { ThemeProvider, useTheme, PersonalizarModal } from './theme.jsx';
+import { UiProvider, Badge, Modal } from './components/ui.jsx';
+import { api, notifyRevisionesChanged } from './api.js';
+import { Cuarteles, Unidades, Personal, Dotaciones, Prendas, Vestimenta, Reglas } from './pages/crud.jsx';
+import { Inventario, Implementos } from './pages/inventario.jsx';
+import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
+import { UnidadFicha } from './pages/ficha.jsx';
+import { Revisiones } from './pages/revisiones.jsx';
+
+// Menú: [ramaId, etiquetaGrupo, [[ruta, etiqueta, módulo requerido (leer), componente]]]
+const MENU = [
+  ['general', 'General', [
+    ['/', 'Panel de control', null, Dashboard],
+    ['/revisiones', 'Revisión Supervisor', null, Revisiones],
+  ]],
+  ['operacion', 'Operación', [
+    ['/cuarteles', 'Cuarteles', 'cuarteles', Cuarteles], ['/unidades', 'Unidades / Oficinas', 'unidades', Unidades],
+    ['/dotaciones', 'Dotaciones', 'dotaciones', Dotaciones],
+  ]],
+  ['inventario', 'Inventario', [
+    ['/inventario', 'Inventario por unidad', 'inventario', Inventario], ['/implementos', 'Inventario general', 'implementos', Implementos],
+    ['/chequeos', 'Chequeo y cuadratura', 'chequeos', Chequeos], ['/fallas', 'Reportes de falla', 'fallas', Fallas],
+  ]],
+  ['personal', 'Personal', [
+    ['/personal', 'Personal', 'personal', Personal], ['/vestimenta', 'Vestimenta', 'vestimenta', Vestimenta],
+    ['/prendas', 'Catálogo prendas', 'prendas', Prendas],
+  ]],
+  ['administracion', 'Administración', [
+    ['/usuarios', 'Usuarios', 'usuarios', Usuarios], ['/roles', 'Roles y permisos', 'roles', Roles],
+    ['/reglas', 'Reglas de medidas', 'reglas', Reglas], ['/auditoria', 'Auditoría', 'auditoria', Auditoria],
+  ]],
+];
+
+function MiningIcon({ size = 26 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <rect width="64" height="64" rx="14" fill="#1f2937" stroke="#f59e0b" strokeWidth="2.5" />
+      <path d="M19 47L43 23" stroke="#f59e0b" strokeWidth="5" strokeLinecap="round" />
+      <path d="M45 47L21 23" stroke="#d97706" strokeWidth="5" strokeLinecap="round" />
+      <path d="M34 14C41 16 47 22 49 29L43.5 31C41.5 25.5 37.5 21.5 32 19.5L34 14Z" fill="#f3f4f6" />
+      <path d="M30 14C23 16 17 22 15 29L20.5 31C22.5 25.5 26.5 21.5 32 19.5L30 14Z" fill="#e5e7eb" />
+      <circle cx="32" cy="34" r="3.2" fill="#f87171" />
+    </svg>
+  );
+}
+
+const RAZON_LOGIN = {
+  inactividad: { cls: 'warn', msg: '⏱️ Tu sesión se cerró por inactividad. Vuelve a iniciar sesión.' },
+  reinicio: { cls: 'info', msg: '🔄 Inicia sesión nuevamente para continuar.' },
+  expirada: { cls: 'warn', msg: '🔒 Tu sesión expiró. Inicia sesión nuevamente.' },
+  cerrada: { cls: 'info', msg: '✓ Sesión cerrada correctamente.' },
+};
+
+function Login() {
+  const { login, user } = useAuth();
+  const nav = useNavigate();
+  const [searchParams] = useSearchParams();
+  const [f, setF] = useState({ username: '', password: '' });
+  const [showPw, setShowPw] = useState(false);
+  const [capsOn, setCapsOn] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [err, setErr] = useState('');
+  if (user) return <Navigate to="/" replace />;
+
+  const razon = RAZON_LOGIN[searchParams.get('razon') || ''];
+  const checkCaps = (e) => { if (e.getModifierState) setCapsOn(e.getModifierState('CapsLock')); };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!f.username.trim() || !f.password) return setErr('Ingrese usuario y contraseña.');
+    setSubmitting(true); setErr('');
+    try {
+      await login(f.username.trim(), f.password);
+      nav('/', { replace: true });
+    } catch (ex) {
+      setErr(ex.message);
+      setSubmitting(false);
+    }
+  };
+  return (
+    <div className="login-bg">
+      <form className="login" onSubmit={submit} autoComplete="on">
+        <div className="login-brand">
+          <MiningIcon size={46} />
+          <h1>IUP <span>Sistema</span></h1>
+        </div>
+        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Gestión Operativa e Inventarios</p>
+        {razon && !err && (
+          <div className={razon.cls === 'warn' ? 'error' : 'info-banner'} style={{ fontSize: '0.82rem' }}>{razon.msg}</div>
+        )}
+        {err && <div className="error" role="alert">{err}</div>}
+        <div className="field">
+          <label htmlFor="login-user">Usuario</label>
+          <input id="login-user" autoFocus autoComplete="username" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
+        </div>
+        <div className="field">
+          <label htmlFor="login-pass">Contraseña</label>
+          <div className="pw-wrap">
+            <input
+              id="login-pass"
+              type={showPw ? 'text' : 'password'}
+              autoComplete="current-password"
+              value={f.password}
+              onKeyUp={checkCaps}
+              onKeyDown={checkCaps}
+              onChange={(e) => setF({ ...f, password: e.target.value })}
+            />
+            <button type="button" className="pw-toggle" onClick={() => setShowPw((v) => !v)} title={showPw ? 'Ocultar contraseña' : 'Mostrar contraseña'} aria-label="Mostrar u ocultar contraseña">
+              {showPw ? '🙈' : '👁'}
+            </button>
+          </div>
+          {capsOn && <div className="caps-warn">⚠️ Bloq Mayús (Caps Lock) activado</div>}
+        </div>
+        <button className="btn primary" disabled={submitting} style={{ width: '100%', padding: 10 }}>
+          {submitting ? 'Verificando…' : 'Ingresar'}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function Layout() {
+  const { user, logout, can, idleWarning, keepAlive, clavePorDefecto, setClavePorDefecto } = useAuth();
+  const { resolved, toggleMode } = useTheme();
+  const loc = useLocation();
+  const isSup = can('revisiones', 'modificar');
+  const [fallas, setFallas] = useState(0);
+  const [revPend, setRevPend] = useState(0);
+  const [notifs, setNotifs] = useState({ no_leidas: 0, items: [] });
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [showTheme, setShowTheme] = useState(false);
+  const [leavingIds, setLeavingIds] = useState(() => new Set());
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem('iup_sidebar_collapsed') === '1'; } catch { return false; }
+  });
+  const notifRef = useRef(null);
+
+  const toggleSidebar = () => {
+    if (window.innerWidth <= 1024) {
+      setMenuOpen((v) => !v);
+    } else {
+      setCollapsed((v) => {
+        const next = !v;
+        try { localStorage.setItem('iup_sidebar_collapsed', next ? '1' : '0'); } catch { /* ignore */ }
+        return next;
+      });
+    }
+  };
+
+  useEffect(() => { setMenuOpen(false); setShowNotifs(false); }, [loc.pathname]);
+
+  useEffect(() => {
+    if (!showNotifs) return;
+    const onDown = (e) => { if (notifRef.current && !notifRef.current.contains(e.target)) setShowNotifs(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setShowNotifs(false); };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [showNotifs]);
+
+  useEffect(() => {
+    const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => {});
+    const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => {});
+    const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then(setNotifs).catch(() => {});
+    loadFallas(true);
+    loadRevs(true);
+    loadNotifs(true);
+    const t = setInterval(() => { loadFallas(true); loadRevs(true); loadNotifs(true); }, 45000);
+    const onRev = () => { loadRevs(false); loadNotifs(false); };
+    const onFal = () => loadFallas(false);
+    window.addEventListener('postura:fallas-changed', onFal);
+    window.addEventListener('postura:revisiones-changed', onRev);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener('postura:fallas-changed', onFal);
+      window.removeEventListener('postura:revisiones-changed', onRev);
+    };
+  }, []); // eslint-disable-line
+
+  const unreadNotifs = notifs.items.filter((x) => !x.leida);
+
+  const marcarUnaLeida = async (id) => {
+    setLeavingIds((s) => new Set(s).add(id));
+    api(`/notificaciones/${id}/leer`, { method: 'PUT' }).catch(() => {});
+    setTimeout(() => {
+      setNotifs((s) => ({
+        no_leidas: Math.max(0, s.no_leidas - 1),
+        items: s.items.map((x) => (x.id === id ? { ...x, leida: 1 } : x)),
+      }));
+      setLeavingIds((s) => { const n = new Set(s); n.delete(id); return n; });
+      notifyRevisionesChanged();
+    }, 300);
+  };
+
+  const marcarTodasLeidas = async () => {
+    const ids = unreadNotifs.map((x) => x.id);
+    if (!ids.length) return;
+    setLeavingIds((s) => new Set([...s, ...ids]));
+    api('/notificaciones/leer-todas', { method: 'PUT' }).catch(() => {});
+    setTimeout(() => {
+      setNotifs((s) => ({ no_leidas: 0, items: s.items.map((x) => ({ ...x, leida: 1 })) }));
+      setLeavingIds(new Set());
+      notifyRevisionesChanged();
+    }, 300);
+  };
+
+  const visible = (mod) => !mod || can(mod, 'leer');
+  const hasRama = (ramaId) => !Array.isArray(user?.ramas) || user.ramas.includes(ramaId);
+  const visibleGroups = MENU
+    .filter(([ramaId]) => hasRama(ramaId))
+    .map(([ramaId, group, items]) => [ramaId, group, items.filter(([, , mod]) => visible(mod))])
+    .filter(([, , items]) => items.length > 0);
+  const visibleRoutes = visibleGroups.flatMap(([, , items]) => items);
+  const hasRoot = visibleRoutes.some(([to]) => to === '/');
+  const firstRoute = visibleRoutes[0]?.[0] || '/perfil';
+
+  return (
+    <div className={`layout${collapsed ? ' sidebar-collapsed' : ''}`}>
+      <div className={`sidebar-backdrop${menuOpen ? ' open' : ''}`} onClick={() => setMenuOpen(false)} />
+      <aside className={`sidebar${menuOpen ? ' open' : ''}`}>
+        <div className="brand">
+          <span className="brand-logo"><MiningIcon size={28} /><span>IUP <span>Sistema</span></span></span>
+          <button className="close-btn" onClick={() => setMenuOpen(false)} aria-label="Cerrar menú">×</button>
+        </div>
+        {visibleGroups.map(([ramaId, group, its]) => (
+          <div key={ramaId}><div className="group">{group}</div>
+            {its.map(([to, label]) => (
+              <NavLink key={to} to={to} end={to === '/'}>
+                <span>{to === '/revisiones' && !isSup ? 'En revisión (míos)' : label}</span>
+                {to === '/fallas' && fallas > 0 && <span className="pill-count">{fallas}</span>}
+                {to === '/revisiones' && revPend > 0 && <span className="pill-count">{revPend}</span>}
+              </NavLink>
+            ))}</div>
+        ))}
+      </aside>
+      <div className="main">
+        <div className="topbar">
+          <div className="topbar-left">
+            <button className="menu-btn" onClick={toggleSidebar} title={collapsed ? 'Mostrar menú lateral' : 'Esconder menú lateral'} aria-label="Mostrar u ocultar menú lateral">
+              {collapsed ? '☰' : '☰'}
+            </button>
+            <span className="topbar-brand"><MiningIcon size={24} /><span>IUP <span>Sistema</span></span></span>
+          </div>
+          <div className="topbar-right">
+            <button type="button" className="btn sm icon-btn" onClick={toggleMode} title={resolved === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} aria-label="Cambiar modo claro u oscuro">
+              {resolved === 'dark' ? '☀️' : '🌙'}
+            </button>
+            <button type="button" className="btn sm icon-btn" onClick={() => setShowTheme(true)} title="Personalizar apariencia" aria-label="Personalizar apariencia">
+              🎨
+            </button>
+            <div className="notif-anchor" ref={notifRef}>
+              <button type="button" className="btn sm" onClick={() => setShowNotifs((v) => !v)} title="Avisos de estatus" aria-expanded={showNotifs}>
+                🔔 {notifs.no_leidas > 0 && <span className="pill-count">{notifs.no_leidas}</span>}
+              </button>
+              {showNotifs && (
+                <div className="notif-popover" role="dialog" aria-label="Avisos de estatus">
+                  <div className="notif-pop-head">
+                    <span>Avisos ({unreadNotifs.length})</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {unreadNotifs.length > 0 && (
+                        <button type="button" className="btn sm" style={{ minHeight: '1.85rem', padding: '0.15rem 0.55rem', fontSize: '0.75rem' }} onClick={marcarTodasLeidas}>
+                          Marcar leídas
+                        </button>
+                      )}
+                      <button type="button" className="icon-close sm" onClick={() => setShowNotifs(false)} title="Cerrar" aria-label="Cerrar avisos">×</button>
+                    </div>
+                  </div>
+                  <div className="notif-pop-body">
+                    {!unreadNotifs.length && <p className="muted" style={{ margin: '0.6rem', textAlign: 'center', fontSize: '0.82rem' }}>Sin avisos nuevos ✅</p>}
+                    {unreadNotifs.map((n) => (
+                      <div key={n.id} className={`notif-item ${n.estado_nuevo === 'observado' ? 'alta' : n.estado_nuevo === 'revisado' ? 'baja' : 'media'}${leavingIds.has(n.id) ? ' notif-leaving' : ''}`}>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="nt"><Badge v={n.estado_nuevo} /> <span>{n.titulo}</span></div>
+                          <div className="nm">{n.mensaje}</div>
+                          <div className="nf">{n.fecha}</div>
+                        </div>
+                        <button type="button" className="notif-check" title="Descartar / marcar como leída" aria-label="Descartar aviso" onClick={() => marcarUnaLeida(n.id)}>×</button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <NavLink to="/perfil" className="topbar-user">👤 {user.nombre || user.username} <span className="muted rol-tag">· {user.rol}</span></NavLink>
+            <button className="btn sm" onClick={logout}>Salir</button>
+          </div>
+        </div>
+        <div className="content">
+          {clavePorDefecto && (
+            <div className="error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span>⚠️ Estás usando la contraseña inicial por defecto. Por seguridad, cámbiala en <NavLink to="/perfil" className="link-primary">Mi perfil</NavLink>.</span>
+              <button type="button" className="icon-close sm" onClick={() => setClavePorDefecto(false)} aria-label="Cerrar aviso">×</button>
+            </div>
+          )}
+          <Routes>
+            {visibleRoutes.map(([to, , , C]) => <Route key={to} path={to} element={<C />} />)}
+            {!hasRoot && <Route path="/" element={<Navigate to={firstRoute} replace />} />}
+            {visible('unidades') && <Route path="/unidades/:id" element={<UnidadFicha />} />}
+            <Route path="/perfil" element={<Perfil />} />
+            <Route path="*" element={<p>Página no encontrada o sin permiso.</p>} />
+          </Routes>
+        </div>
+      </div>
+      {showTheme && <PersonalizarModal onClose={() => setShowTheme(false)} />}
+      {idleWarning !== null && (
+        <Modal title="⏱️ Sesión próxima a cerrarse por inactividad" small onClose={keepAlive}
+          footer={<>
+            <button className="btn" onClick={() => logout('manual')}>Cerrar sesión</button>
+            <button className="btn primary" onClick={keepAlive}>Seguir conectado</button>
+          </>}>
+          <p style={{ margin: 0 }}>
+            Por protocolo de seguridad, tu sesión se cerrará automáticamente en <b>{idleWarning} segundo{idleWarning === 1 ? '' : 's'}</b> si no confirmas actividad.
+          </p>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function Root() {
+  const { user, loading } = useAuth();
+  if (loading) return <p style={{ padding: 24 }}>Cargando…</p>;
+  return (
+    <Routes>
+      <Route path="/login" element={<Login />} />
+      <Route path="/*" element={user ? <Layout /> : <Navigate to="/login" />} />
+    </Routes>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <BrowserRouter>
+      <ThemeProvider>
+        <AuthProvider>
+          <UiProvider>
+            <Root />
+          </UiProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </BrowserRouter>
+  </React.StrictMode>,
+);

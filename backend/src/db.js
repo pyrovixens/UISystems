@@ -1,0 +1,427 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { DatabaseSync } from 'node:sqlite';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATABASE_URL = process.env.DATABASE_URL || '';
+export const isPostgres = /^postgres(ql)?:\/\//i.test(DATABASE_URL);
+export const dialect = isPostgres ? 'postgres' : 'sqlite';
+
+// Módulos sobre los que se aplican permisos (leer/escribir/modificar/borrar)
+export const MODULOS = [
+  'usuarios', 'roles', 'cuarteles', 'unidades', 'implementos', 'inventario',
+  'personal', 'dotaciones', 'prendas', 'vestimenta', 'chequeos', 'fallas',
+  'revisiones', 'reglas', 'reportes', 'auditoria',
+];
+
+export const RAMAS = [
+  { id: 'general', label: 'General' },
+  { id: 'operacion', label: 'Operación' },
+  { id: 'inventario', label: 'Inventario' },
+  { id: 'personal', label: 'Personal' },
+  { id: 'administracion', label: 'Administración' },
+];
+export const ALL_RAMAS = RAMAS.map((r) => r.id);
+
+export const DEFAULT_CAMPOS = {
+  inventario: [
+    ['unidad', 'Unidad', 'text', 1],
+    ['implemento', 'Implemento', 'text', 1],
+    ['categoria', 'Categoría', 'text', 1],
+    ['cantidad_esperada', 'Esperado', 'number', 1],
+    ['cantidad_actual', 'Actual', 'number', 1],
+    ['diferencia', 'Dif.', 'number', 1],
+    ['estado', 'Estado', 'text', 1],
+    ['numero_serie', 'Serie', 'text', 1],
+    ['fecha_vencimiento', 'Vence', 'date', 1],
+    ['ubicacion', 'Ubicación', 'text', 1],
+  ],
+  implementos: [
+    ['codigo', 'Código', 'text', 1],
+    ['nombre', 'Nombre', 'text', 1],
+    ['categoria', 'Categoría', 'text', 1],
+    ['vida_util_meses', 'Vida útil (meses)', 'number', 1],
+    ['descripcion', 'Descripción', 'text', 1],
+  ],
+};
+
+export function nowLocal() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export function todayDate(offsetDays = 0) {
+  const d = new Date(Date.now() + offsetDays * 86400000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/** Convierte placeholders '?' a '$1, $2, ...' ignorando literales entre comillas simples. */
+function toPgSql(sql) {
+  let out = '';
+  let idx = 0;
+  let inSingle = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (inSingle) {
+      out += ch;
+      if (ch === "'" && sql[i + 1] === "'") { out += "'"; i++; }
+      else if (ch === "'") inSingle = false;
+    } else if (ch === "'") {
+      inSingle = true;
+      out += ch;
+    } else if (ch === '?') {
+      out += `$${++idx}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+const NO_ID_TABLES = new Set(['permisos', 'sesiones']);
+
+function maybeAddReturningId(sql) {
+  if (/\bRETURNING\b/i.test(sql)) return sql;
+  const m = sql.match(/^\s*INSERT\s+INTO\s+([a-zA-Z0-9_]+)/i);
+  if (!m || NO_ID_TABLES.has(m[1].toLowerCase())) return sql;
+  return `${sql} RETURNING id`;
+}
+
+// ---------- Conexión SQLite o PostgreSQL (Supabase) ----------
+let sqliteDb = null;
+let pgPool = null;
+const txStorage = new AsyncLocalStorage();
+let sqliteTxDepth = 0;
+
+if (isPostgres) {
+  // Asegurar que BIGINT/INT8 y NUMERIC pequeños se devuelvan como Number en JS
+  pg.types.setTypeParser(20, (val) => (val === null ? null : Number(val)));
+  pgPool = new pg.Pool({
+    connectionString: DATABASE_URL,
+    ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false },
+    max: Number(process.env.DB_POOL_MAX) || 10,
+  });
+} else {
+  const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'postura.db');
+  if (DB_PATH !== ':memory:') fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  sqliteDb = new DatabaseSync(DB_PATH);
+  sqliteDb.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
+}
+
+export const db = {
+  dialect,
+  rawSqlite: sqliteDb,
+  async all(sql, ...params) {
+    if (isPostgres) {
+      const target = txStorage.getStore() || pgPool;
+      const r = await target.query(toPgSql(sql), params);
+      return r.rows;
+    }
+    return sqliteDb.prepare(sql).all(...params);
+  },
+  async get(sql, ...params) {
+    if (isPostgres) {
+      const target = txStorage.getStore() || pgPool;
+      const r = await target.query(toPgSql(sql), params);
+      return r.rows[0];
+    }
+    return sqliteDb.prepare(sql).get(...params);
+  },
+  async run(sql, ...params) {
+    if (isPostgres) {
+      const target = txStorage.getStore() || pgPool;
+      const pgSql = toPgSql(maybeAddReturningId(sql));
+      const r = await target.query(pgSql, params);
+      return {
+        lastInsertRowid: r.rows?.[0]?.id != null ? Number(r.rows[0].id) : 0,
+        changes: r.rowCount ?? 0,
+      };
+    }
+    const r = sqliteDb.prepare(sql).run(...params);
+    return { lastInsertRowid: Number(r.lastInsertRowid || 0), changes: r.changes ?? 0 };
+  },
+  async exec(sql) {
+    if (isPostgres) {
+      const target = txStorage.getStore() || pgPool;
+      await target.query(sql);
+      return;
+    }
+    sqliteDb.exec(sql);
+  },
+  async close() {
+    if (isPostgres) {
+      await pgPool.end();
+    } else if (sqliteDb) {
+      try { sqliteDb.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch { /* ignore */ }
+      sqliteDb.close();
+    }
+  },
+};
+
+export async function tx(fn) {
+  if (isPostgres) {
+    if (txStorage.getStore()) return fn();
+    const client = await pgPool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await txStorage.run(client, fn);
+      await client.query('COMMIT');
+      return r;
+    } catch (e) {
+      try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+  if (sqliteTxDepth > 0) return fn();
+  sqliteTxDepth++;
+  sqliteDb.exec('BEGIN');
+  try {
+    const r = await fn();
+    sqliteDb.exec('COMMIT');
+    return r;
+  } catch (e) {
+    sqliteDb.exec('ROLLBACK');
+    throw e;
+  } finally {
+    sqliteTxDepth--;
+  }
+}
+
+export async function audit(user, accion, modulo, registroId, detalle) {
+  await db.run(
+    'INSERT INTO auditoria (usuario_id, username, accion, modulo, registro_id, detalle, fecha) VALUES (?,?,?,?,?,?,?)',
+    user?.id ?? null,
+    user?.username ?? null,
+    accion,
+    modulo,
+    registroId ?? null,
+    detalle ? JSON.stringify(detalle).slice(0, 2000) : null,
+    nowLocal(),
+  );
+}
+
+const SQLITE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS roles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL UNIQUE,
+  descripcion TEXT,
+  sistema INTEGER DEFAULT 0,
+  ramas_json TEXT
+);
+CREATE TABLE IF NOT EXISTS permisos (
+  rol_id INTEGER NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
+  modulo TEXT NOT NULL,
+  leer INTEGER DEFAULT 0, escribir INTEGER DEFAULT 0,
+  modificar INTEGER DEFAULT 0, borrar INTEGER DEFAULT 0,
+  PRIMARY KEY (rol_id, modulo)
+);
+CREATE TABLE IF NOT EXISTS cuarteles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  codigo TEXT UNIQUE, nombre TEXT NOT NULL, direccion TEXT, telefono TEXT
+);
+CREATE TABLE IF NOT EXISTS personal (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  rut TEXT UNIQUE, nombre TEXT NOT NULL, apellido TEXT, cargo TEXT, rango TEXT,
+  cuartel_id INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL,
+  telefono TEXT, email TEXT, activo INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS usuarios (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, nombre TEXT,
+  rol_id INTEGER REFERENCES roles(id) ON DELETE SET NULL,
+  personal_id INTEGER REFERENCES personal(id) ON DELETE SET NULL,
+  activo INTEGER DEFAULT 1, ultimo_acceso TEXT,
+  intentos_fallidos INTEGER DEFAULT 0, bloqueado_hasta TEXT
+);
+CREATE TABLE IF NOT EXISTS unidades (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cuartel_id INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL,
+  codigo TEXT UNIQUE, nombre TEXT NOT NULL,
+  tipo TEXT DEFAULT 'vehiculo',
+  patente TEXT,
+  estado TEXT DEFAULT 'operativa',
+  observaciones TEXT
+);
+CREATE TABLE IF NOT EXISTS implementos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  codigo TEXT UNIQUE, nombre TEXT NOT NULL,
+  categoria TEXT DEFAULT 'herramienta',
+  descripcion TEXT, vida_util_meses INTEGER, extras_json TEXT
+);
+CREATE TABLE IF NOT EXISTS inventario (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unidad_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  implemento_id INTEGER NOT NULL REFERENCES implementos(id) ON DELETE CASCADE,
+  cantidad_esperada INTEGER DEFAULT 1, cantidad_actual INTEGER DEFAULT 1,
+  numero_serie TEXT,
+  estado TEXT DEFAULT 'bueno',
+  fecha_vencimiento TEXT, ubicacion TEXT, extras_json TEXT
+);
+CREATE TABLE IF NOT EXISTS dotaciones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unidad_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  turno TEXT, funcion TEXT, fecha_inicio TEXT, fecha_fin TEXT
+);
+CREATE TABLE IF NOT EXISTS prendas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL, tipo TEXT, descripcion TEXT, vida_util_meses INTEGER
+);
+CREATE TABLE IF NOT EXISTS vestimenta (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  prenda_id INTEGER NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT, cantidad INTEGER DEFAULT 1, fecha_entrega TEXT, fecha_vencimiento TEXT,
+  estado TEXT DEFAULT 'bueno'
+);
+CREATE TABLE IF NOT EXISTS chequeos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unidad_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  usuario_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  tipo TEXT DEFAULT 'chequeo',
+  fecha TEXT, resultado TEXT, observaciones TEXT
+);
+CREATE TABLE IF NOT EXISTS chequeo_detalle (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chequeo_id INTEGER NOT NULL REFERENCES chequeos(id) ON DELETE CASCADE,
+  inventario_id INTEGER REFERENCES inventario(id) ON DELETE SET NULL,
+  implemento TEXT, cantidad_esperada INTEGER, cantidad_contada INTEGER,
+  estado TEXT, observacion TEXT, ubicacion_anterior TEXT, ubicacion_nueva TEXT
+);
+CREATE TABLE IF NOT EXISTS reglas_medidas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  categoria TEXT NOT NULL DEFAULT '*', severidad TEXT NOT NULL DEFAULT '*',
+  medida TEXT NOT NULL,
+  estado_unidad TEXT
+);
+CREATE TABLE IF NOT EXISTS fallas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  unidad_id INTEGER NOT NULL REFERENCES unidades(id) ON DELETE CASCADE,
+  inventario_id INTEGER REFERENCES inventario(id) ON DELETE SET NULL,
+  chequeo_id INTEGER REFERENCES chequeos(id) ON DELETE SET NULL,
+  categoria TEXT DEFAULT 'otro',
+  severidad TEXT DEFAULT 'media',
+  titulo TEXT NOT NULL, descripcion TEXT, medida_sugerida TEXT,
+  estado TEXT DEFAULT 'abierta',
+  reportado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha TEXT, fecha_cierre TEXT, resolucion TEXT
+);
+CREATE TABLE IF NOT EXISTS auditoria (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER, username TEXT, accion TEXT, modulo TEXT, registro_id INTEGER,
+  detalle TEXT, fecha TEXT
+);
+CREATE TABLE IF NOT EXISTS revisiones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tipo TEXT NOT NULL,
+  prioridad TEXT DEFAULT 'media',
+  unidad_id INTEGER REFERENCES unidades(id) ON DELETE SET NULL,
+  referencia_modulo TEXT,
+  referencia_id INTEGER,
+  titulo TEXT NOT NULL,
+  resumen TEXT,
+  detalle_json TEXT,
+  reportado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  reportado_nombre TEXT,
+  reportado_rol TEXT,
+  fecha TEXT,
+  estado TEXT DEFAULT 'pendiente',
+  revisado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha_revision TEXT,
+  comentario_supervisor TEXT
+);
+CREATE TABLE IF NOT EXISTS notificaciones (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  revision_id INTEGER REFERENCES revisiones(id) ON DELETE SET NULL,
+  titulo TEXT NOT NULL,
+  mensaje TEXT NOT NULL,
+  estado_anterior TEXT,
+  estado_nuevo TEXT,
+  leida INTEGER DEFAULT 0,
+  fecha TEXT
+);
+CREATE TABLE IF NOT EXISTS inventario_campos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ambito TEXT NOT NULL,
+  clave TEXT NOT NULL,
+  etiqueta TEXT NOT NULL,
+  tipo TEXT DEFAULT 'text',
+  opciones TEXT,
+  visible INTEGER DEFAULT 1,
+  orden INTEGER DEFAULT 0,
+  sistema INTEGER DEFAULT 0,
+  UNIQUE(ambito, clave)
+);
+CREATE TABLE IF NOT EXISTS sesiones (
+  jti TEXT PRIMARY KEY,
+  usuario_id INTEGER NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  ip TEXT,
+  user_agent TEXT,
+  creada TEXT,
+  ultima_actividad INTEGER NOT NULL,
+  revocada INTEGER DEFAULT 0
+);
+`;
+
+let initialized = false;
+export async function initDb() {
+  if (initialized) return;
+  if (isPostgres) {
+    const schemaPath = path.join(__dirname, '..', '..', 'supabase', 'schema.sql');
+    const sql = fs.readFileSync(schemaPath, 'utf8');
+    await db.exec(sql);
+  } else {
+    sqliteDb.exec(SQLITE_SCHEMA);
+    // Migraciones idempotentes para bases SQLite existentes
+    const addCol = (tbl, col, def) => {
+      const cols = sqliteDb.prepare(`PRAGMA table_info(${tbl})`).all().map((c) => c.name);
+      if (!cols.includes(col)) sqliteDb.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${def}`);
+    };
+    addCol('inventario', 'extras_json', 'TEXT');
+    addCol('implementos', 'extras_json', 'TEXT');
+    addCol('chequeo_detalle', 'ubicacion_anterior', 'TEXT');
+    addCol('chequeo_detalle', 'ubicacion_nueva', 'TEXT');
+    addCol('roles', 'ramas_json', 'TEXT');
+    addCol('usuarios', 'intentos_fallidos', 'INTEGER DEFAULT 0');
+    addCol('usuarios', 'bloqueado_hasta', 'TEXT');
+  }
+
+  // Semilla idempotente de celdas configurables por defecto
+  for (const [ambito, list] of Object.entries(DEFAULT_CAMPOS)) {
+    for (let idx = 0; idx < list.length; idx++) {
+      const [clave, etiqueta, tipo, visible] = list[idx];
+      await db.run(
+        'INSERT INTO inventario_campos (ambito, clave, etiqueta, tipo, visible, orden, sistema) VALUES (?,?,?,?,?,?,1) ON CONFLICT (ambito, clave) DO NOTHING',
+        ambito, clave, etiqueta, tipo, visible, idx,
+      );
+    }
+  }
+
+  // Migración idempotente: asegura permisos del módulo `revisiones` en bases ya inicializadas
+  const roles = await db.all('SELECT id, sistema FROM roles');
+  for (const r of roles) {
+    const exists = await db.get("SELECT 1 AS ok FROM permisos WHERE rol_id = ? AND modulo = 'revisiones'", r.id);
+    if (!exists) {
+      if (r.sistema) {
+        await db.run("INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?, 'revisiones', 1, 1, 1, 1)", r.id);
+      } else {
+        const esNivelSup = (await db.get("SELECT leer FROM permisos WHERE rol_id = ? AND modulo = 'usuarios'", r.id))?.leer;
+        if (esNivelSup) {
+          await db.run("INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?, 'revisiones', 1, 1, 1, 0)", r.id);
+        } else {
+          await db.run("INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?, 'revisiones', 0, 0, 0, 0)", r.id);
+        }
+      }
+    }
+  }
+
+  initialized = true;
+}

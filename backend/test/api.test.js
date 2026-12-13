@@ -1,0 +1,301 @@
+process.env.DB_PATH = ':memory:';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const { createApp } = await import('../src/app.js');
+const { seed } = await import('../src/seed.js');
+const { db, initDb } = await import('../src/db.js');
+await initDb();
+await seed();
+
+const server = createApp().listen(0);
+const base = `http://localhost:${server.address().port}/api`;
+const call = async (path, { method = 'GET', body, token } = {}) => {
+  const r = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body && JSON.stringify(body) });
+  return { status: r.status, data: r.headers.get('content-type')?.includes('json') ? await r.json() : await r.arrayBuffer() };
+};
+
+test('flujo completo', async (t) => {
+  t.after(() => server.close());
+
+  // Healthcheck y cabeceras de seguridad
+  const hRes = await fetch(`${base}/health`);
+  assert.equal(hRes.status, 200);
+  assert.equal(hRes.headers.get('x-powered-by'), null);
+  assert.equal(hRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(hRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const health = await hRes.json();
+  assert.equal(health.ok, true);
+  assert.equal(health.db, 'ok');
+  assert.equal(health.db_engine, 'sqlite');
+
+  assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'admin', password: 'mala' } })).status, 401);
+  const { data: { token } } = await call('/auth/login', { method: 'POST', body: { username: 'admin', password: 'admin123' } });
+  assert.ok(token);
+  assert.equal((await call('/unidades')).status, 401);
+
+  const unidades = (await call('/unidades', { token })).data;
+  const b1 = unidades.find((u) => u.codigo === 'B-1');
+  assert.equal((await call(`/unidades/${b1.id}`, { token })).data.codigo, 'B-1');
+
+  // Cuadratura con faltante y daño -> fallas automáticas + unidad con observaciones
+  const inv = (await call(`/inventario?unidad_id=${b1.id}`, { token })).data;
+  const mang = inv.find((i) => i.implemento.startsWith('Manguera'));
+  const era = inv.find((i) => i.implemento.includes('ERA'));
+  const r = await call('/chequeos', { method: 'POST', token, body: { unidad_id: b1.id, tipo: 'cuadratura', detalles: [
+    { inventario_id: mang.id, cantidad_contada: 8, estado: 'ok' },
+    { inventario_id: era.id, cantidad_contada: 4, estado: 'danado', observacion: 'Válvula con fuga' },
+  ] } });
+  assert.equal(r.status, 201);
+  assert.equal(r.data.resultado, 'con_observaciones');
+  assert.equal(r.data.fallas.length, 2);
+  assert.equal((await db.get('SELECT cantidad_actual FROM inventario WHERE id=?', mang.id)).cantidad_actual, 8);
+  assert.equal((await call(`/unidades/${b1.id}`, { token })).data.estado, 'con_observaciones');
+
+  // Falla crítica -> fuera de servicio; al cerrarla vuelve a con_observaciones
+  const f = await call('/fallas', { method: 'POST', token, body: { unidad_id: b1.id, titulo: 'Frenos', categoria: 'vehiculo', severidad: 'critica' } });
+  assert.match(f.data.medida_sugerida, /taller/);
+  assert.equal((await call(`/unidades/${b1.id}`, { token })).data.estado, 'fuera_de_servicio');
+  await call(`/fallas/${f.data.id}`, { method: 'PUT', token, body: { estado: 'cerrada' } });
+  assert.equal((await call(`/unidades/${b1.id}`, { token })).data.estado, 'con_observaciones');
+
+  // Renombrar roles predefinidos (incluido el rol de sistema)
+  const rolesList = (await call('/roles', { token })).data;
+  const rolSistema = rolesList.find((x) => x.sistema);
+  assert.equal((await call(`/roles/${rolSistema.id}`, { method: 'PUT', token, body: { nombre: '   ' } })).status, 400);
+  const renRes = await call(`/roles/${rolSistema.id}`, { method: 'PUT', token, body: { nombre: 'Jefatura General', descripcion: 'Control total' } });
+  assert.equal(renRes.status, 200);
+  assert.equal((await call('/auth/me', { token })).data.rol, 'Jefatura General');
+
+  // Rol solo lectura -> 403 al escribir + ficha respeta permisos
+  const rol = await call('/roles', { method: 'POST', token, body: { nombre: 'Lector', permisos: { unidades: { leer: true } } } });
+  assert.equal((await call('/usuarios', { method: 'POST', token, body: { username: 'debil', password: '123', rol_id: rol.data.id } })).status, 400);
+  const uLector = await call('/usuarios', { method: 'POST', token, body: { username: 'lector', password: 'Lector123', rol_id: rol.data.id, personal_id: 1 } });
+  await call(`/usuarios/${uLector.data.id}`, { method: 'PUT', token, body: { nombre: 'Lector Demo' } });
+  assert.equal((await db.get('SELECT personal_id FROM usuarios WHERE id=?', uLector.data.id)).personal_id, 1);
+
+  const lt = (await call('/auth/login', { method: 'POST', body: { username: 'lector', password: 'Lector123' } })).data.token;
+  assert.equal((await call('/unidades', { token: lt })).status, 200);
+  assert.equal((await call('/unidades', { method: 'POST', token: lt, body: { nombre: 'X' } })).status, 403);
+  assert.equal((await call('/inventario', { token: lt })).status, 403);
+
+  const fichaAdmin = (await call(`/unidades/${b1.id}/ficha`, { token })).data;
+  assert.equal(fichaAdmin.unidad.codigo, 'B-1');
+  assert.ok(fichaAdmin.inventario.length > 0);
+  assert.ok(fichaAdmin.dotaciones.length > 0);
+  assert.ok(fichaAdmin.fallas.length >= 2);
+  assert.ok(fichaAdmin.chequeos.length >= 1);
+
+  const fichaLector = (await call(`/unidades/${b1.id}/ficha`, { token: lt })).data;
+  assert.equal(fichaLector.unidad.codigo, 'B-1');
+  assert.equal(fichaLector.inventario, null);
+  assert.equal(fichaLector.fallas, null);
+
+  // Filtros nuevos (inventario descuadrado / por vencer, fallas, chequeos, auditoria)
+  const desc = (await call('/inventario?descuadrados=1', { token })).data;
+  assert.ok(desc.some((x) => x.id === mang.id));
+  const fAltas = (await call(`/fallas?unidad_id=${b1.id}&severidad=alta`, { token })).data;
+  assert.ok(fAltas.length >= 1);
+  const chCuad = (await call(`/chequeos?unidad_id=${b1.id}&tipo=cuadratura&resultado=con_observaciones`, { token })).data;
+  assert.ok(chCuad.length >= 1);
+  const aud = (await call('/auditoria?modulo=fallas&accion=crear', { token })).data;
+  assert.ok(aud.length >= 1 && aud.every((a) => a.modulo === 'fallas' && a.accion === 'crear'));
+
+  // Dashboard y PDFs
+  const d = (await call('/dashboard', { token })).data;
+  assert.ok(d.alertas.length > 0);
+  assert.ok(d.alertas.some((a) => a.tipo === 'falla' && a.unidad_id === b1.id));
+  assert.ok(d.alertas.some((a) => a.tipo === 'cuadratura' && a.unidad_id === b1.id));
+  for (const p of [`/pdf/inventario/${b1.id}`, `/pdf/chequeo/${r.data.id}`, `/pdf/falla/${f.data.id}`, '/pdf/fallas', `/pdf/dotacion/${b1.id}`, '/pdf/vestimenta/1', '/pdf/unidades']) {
+    const res = await call(p, { token });
+    assert.equal(res.status, 200, p);
+    assert.equal(Buffer.from(res.data).subarray(0, 4).toString(), '%PDF', p);
+  }
+
+  // Excel: plantilla, exportación, vista previa e importación masiva (CSV con ;)
+  for (const p of ['/excel/inventario/plantilla', `/excel/inventario/exportar?unidad_id=${b1.id}`, '/excel/implementos/plantilla', '/excel/implementos/exportar']) {
+    const res = await call(p, { token });
+    assert.equal(res.status, 200, p);
+    assert.equal(Buffer.from(res.data).subarray(0, 2).toString(), 'PK', p);
+  }
+
+  const csvInv = [
+    'implemento_codigo;implemento_nombre;categoria;cantidad_esperada;cantidad_actual;estado;fecha_vencimiento;ubicacion',
+    'H-001;Manguera 52 mm x 15 m;herramienta;12;12;bueno;;Cajonera 1',
+    'E-777;Linterna LED Alta Potencia;epp;6;6;bueno;31/12/2028;Cabina',
+    'X-999;Item Fecha Mala;otro;1;1;bueno;fecha-mala;',
+  ].join('\n');
+  const prevRes = await fetch(`${base}/excel/inventario/preview?filename=carga.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+    body: csvInv,
+  });
+  assert.equal(prevRes.status, 200);
+  const prev = await prevRes.json();
+  assert.equal(prev.resumen.total, 3);
+  assert.equal(prev.resumen.validas, 2);
+  assert.equal(prev.resumen.errores, 1);
+  assert.equal(prev.resumen.a_actualizar, 1);
+  assert.equal(prev.resumen.a_crear, 1);
+  assert.equal(prev.resumen.nuevos_implementos, 1);
+
+  const impRes = await fetch(`${base}/excel/inventario/importar?filename=carga.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+    body: csvInv,
+  });
+  assert.equal(impRes.status, 201);
+  const imp = await impRes.json();
+  assert.equal(imp.creados, 1);
+  assert.equal(imp.actualizados, 1);
+  assert.equal(imp.implementos_creados, 1);
+  assert.equal((await db.get('SELECT cantidad_esperada FROM inventario WHERE id=?', mang.id)).cantidad_esperada, 12);
+  const nuevaLint = await db.get("SELECT inv.* FROM inventario inv JOIN implementos i ON i.id = inv.implemento_id WHERE i.codigo = 'E-777'");
+  assert.equal(nuevaLint.cantidad_actual, 6);
+  assert.equal(nuevaLint.fecha_vencimiento, '2028-12-31');
+
+  // Escalamiento a Supervisor desde Líder de Postura / Brigadista (reglas de visibilidad, solo lectura y avisos)
+  const rolesNow = (await call('/roles', { token })).data;
+  const rBrig = rolesNow.find((x) => x.nombre === 'Brigadista');
+  const rLider = rolesNow.find((x) => x.nombre === 'Líder de Postura');
+  const rSup = rolesNow.find((x) => x.nombre === 'Supervisor');
+  await call('/usuarios', { method: 'POST', token, body: { username: 'brig1', password: 'Brig1234', nombre: 'Carlos Brigadista', rol_id: rBrig.id } });
+  await call('/usuarios', { method: 'POST', token, body: { username: 'lider1', password: 'Lider123', nombre: 'Luis Líder', rol_id: rLider.id } });
+  await call('/usuarios', { method: 'POST', token, body: { username: 'sup1', password: 'Super123', nombre: 'Ana Supervisora', rol_id: rSup.id } });
+  const bt = (await call('/auth/login', { method: 'POST', body: { username: 'brig1', password: 'Brig1234' } })).data.token;
+  const lidT = (await call('/auth/login', { method: 'POST', body: { username: 'lider1', password: 'Lider123' } })).data.token;
+  const st = (await call('/auth/login', { method: 'POST', body: { username: 'sup1', password: 'Super123' } })).data.token;
+
+  // Líder de Postura reporta falla -> inicialmente 'pendiente', aún NO aparece en su lista 'en_revision'
+  const fLider = await call('/fallas', { method: 'POST', token: lidT, body: { unidad_id: b1.id, categoria: 'faltante', severidad: 'alta', titulo: 'Falta pitón de repuesto' } });
+  assert.equal(fLider.status, 201);
+  assert.ok(fLider.data.revision_id);
+  assert.equal((await call('/revisiones', { token: lidT })).status, 403);
+  assert.equal((await call(`/revisiones/${fLider.data.revision_id}`, { method: 'PUT', token: lidT, body: { estado: 'revisado' } })).status, 403);
+  assert.equal((await call('/revisiones/mias', { token: lidT })).data.length, 0);
+
+  // Supervisor toma el ítem y lo pasa a 'en_revision' -> se notifica al Líder, aparece SOLO al Líder (no al Brigadista) y bloquea edición (solo lectura)
+  const supEnRev = await call(`/revisiones/${fLider.data.revision_id}`, { method: 'PUT', token: st, body: { estado: 'en_revision', comentario_supervisor: 'Verificando en bodega' } });
+  assert.equal(supEnRev.status, 200);
+  const miasLider = (await call('/revisiones/mias', { token: lidT })).data;
+  assert.equal(miasLider.length, 1);
+  assert.equal(miasLider[0].id, fLider.data.revision_id);
+  // Brigadista NO ve el reporte del Líder
+  assert.equal((await call('/revisiones/mias', { token: bt })).data.length, 0);
+  assert.equal((await call(`/revisiones/${fLider.data.revision_id}`, { token: bt })).status, 403);
+  // Líder NO puede modificar la falla mientras está en revisión de supervisor (solo lectura -> 403)
+  assert.equal((await call(`/fallas/${fLider.data.id}`, { method: 'PUT', token: lidT, body: { titulo: 'Intento editar' } })).status, 403);
+
+  // Supervisor cambia estatus a 'revisado' -> desaparece de 'en_revision' y genera aviso informativo al Líder
+  const revUpd = await call(`/revisiones/${fLider.data.revision_id}`, { method: 'PUT', token: st, body: { estado: 'revisado', comentario_supervisor: 'Reposición autorizada desde bodega central' } });
+  assert.equal(revUpd.status, 200);
+  assert.equal(revUpd.data.estado, 'revisado');
+  assert.equal(revUpd.data.revisado_nombre, 'Ana Supervisora');
+  assert.equal((await call('/revisiones/mias', { token: lidT })).data.length, 0);
+
+  // Líder recibe las notificaciones informativas de cambio de estatus
+  const notifs = (await call('/notificaciones', { token: lidT })).data;
+  assert.equal(notifs.no_leidas, 2);
+  assert.ok(notifs.items.some((x) => x.estado_nuevo === 'revisado' && x.mensaje.includes('Reposición autorizada')));
+  await call('/notificaciones/leer-todas', { method: 'PUT', token: lidT });
+  assert.equal((await call('/notificaciones', { token: lidT })).data.no_leidas, 0);
+
+  const revPdf = await call(`/pdf/revision/${fLider.data.revision_id}`, { token: st });
+  assert.equal(revPdf.status, 200);
+  assert.equal(Buffer.from(revPdf.data).subarray(0, 4).toString(), '%PDF');
+
+  // Celdas configurables y campos personalizados en Inventario
+  const camposInit = (await call('/campos/inventario', { token })).data;
+  assert.ok(camposInit.some((c) => c.clave === 'ubicacion'));
+  const camposNew = [
+    ...camposInit.map((c) => (c.clave === 'ubicacion' ? { ...c, etiqueta: 'Cajonera / Sector' } : c)),
+    { etiqueta: 'Código SAP', tipo: 'text', visible: 1 },
+  ];
+  const camposSaved = (await call('/campos/inventario', { method: 'PUT', token, body: { campos: camposNew } })).data;
+  const sapCol = camposSaved.find((c) => c.etiqueta === 'Código SAP');
+  assert.ok(sapCol && !sapCol.sistema);
+  assert.equal(camposSaved.find((c) => c.clave === 'ubicacion').etiqueta, 'Cajonera / Sector');
+
+  const invWithExtra = await call('/inventario', {
+    method: 'POST', token,
+    body: { unidad_id: b1.id, implemento_id: 1, cantidad_esperada: 2, cantidad_actual: 2, extras: { [sapCol.clave]: 'SAP-9981' } },
+  });
+  assert.equal(invWithExtra.status, 201);
+  const invFetched = (await call(`/inventario/${invWithExtra.data.id}`, { token })).data;
+  assert.equal(invFetched.extras[sapCol.clave], 'SAP-9981');
+
+  // Cambio de cajonera/ubicación durante chequeo + actualización automática + filtro ubicacion + PDFs completos
+  const chUb = await call('/chequeos', {
+    method: 'POST', token,
+    body: {
+      unidad_id: b1.id, tipo: 'chequeo',
+      detalles: [{ inventario_id: invWithExtra.data.id, cantidad_contada: 2, estado: 'ok', ubicacion: 'Cajonera 3' }],
+    },
+  });
+  assert.equal(chUb.status, 201);
+  assert.equal(chUb.data.cambios_ubicacion, 1);
+  assert.equal((await call(`/inventario/${invWithExtra.data.id}`, { token })).data.ubicacion, 'Cajonera 3');
+  const byCaj = (await call('/inventario?ubicacion=Cajonera%203', { token })).data;
+  assert.ok(byCaj.some((x) => x.id === invWithExtra.data.id));
+  for (const p of ['/pdf/inventario', `/pdf/inventario?unidad_id=${b1.id}`, '/pdf/implementos', `/pdf/chequeo/${chUb.data.id}`]) {
+    const res = await call(p, { token });
+    assert.equal(res.status, 200, p);
+    assert.equal(Buffer.from(res.data).subarray(0, 4).toString(), '%PDF', p);
+  }
+
+  // Traslado masivo de ítems entre cuarteles/unidades -> mueve todos, escala a Supervisor y notifica
+  const b2 = unidades.find((u) => u.codigo === 'B-2'); // Segundo Cuartel
+  const trasRes = await call('/inventario/traslado', {
+    method: 'POST', token: lidT,
+    body: {
+      ids: [invWithExtra.data.id, mang.id],
+      tipo_destino: 'cuartel',
+      unidad_id: b2.id,
+      ubicacion: 'Cajonera Central',
+      motivo: 'Apoyo operativo a Segundo Cuartel',
+    },
+  });
+  assert.equal(trasRes.status, 200);
+  assert.equal(trasRes.data.movidos, 2);
+  assert.equal(trasRes.data.cambio_unidad, true);
+  assert.equal(trasRes.data.cambio_cuartel, true);
+  assert.ok(trasRes.data.notificados >= 1);
+  assert.equal((await call(`/inventario/${invWithExtra.data.id}`, { token })).data.unidad_id, b2.id);
+  assert.equal((await call(`/inventario/${invWithExtra.data.id}`, { token })).data.ubicacion, 'Cajonera Central');
+
+  // Supervisor recibe notificación inmediata del traslado entre cuarteles
+  const supNotifs = (await call('/notificaciones', { token: st })).data;
+  assert.ok(supNotifs.items.some((x) => x.titulo.includes('Traslado masivo entre cuarteles')));
+
+  // Control de ramas visibles del menú por rol
+  const ramasList = (await call('/ramas', { token })).data;
+  assert.equal(ramasList.length, 5);
+  const updRamas = await call(`/roles/${rBrig.id}`, { method: 'PUT', token, body: { ramas: ['general', 'inventario'] } });
+  assert.equal(updRamas.status, 200);
+  assert.deepEqual(updRamas.data.ramas, ['general', 'inventario']);
+  const brigMe = (await call('/auth/me', { token: bt })).data;
+  assert.deepEqual(brigMe.ramas, ['general', 'inventario']);
+
+  // Protocolos de seguridad: policy pública, revocación de sesión en logout, timeout por inactividad y bloqueo por intentos fallidos
+  const pol = await call('/auth/policy');
+  assert.equal(pol.status, 200);
+  assert.equal(pol.data.idle_timeout_minutes, 15);
+
+  // Logout revoca el token en el servidor inmediatamente
+  assert.equal((await call('/auth/logout', { method: 'POST', token: lt })).status, 200);
+  assert.equal((await call('/unidades', { token: lt })).status, 401);
+
+  // Inactividad prolongada invalida la sesión en servidor
+  await db.run('UPDATE sesiones SET ultima_actividad = ? WHERE usuario_id = (SELECT id FROM usuarios WHERE username = ?)', Date.now() - 20 * 60 * 1000, 'brig1');
+  const idleRes = await call('/unidades', { token: bt });
+  assert.equal(idleRes.status, 401);
+  assert.equal(idleRes.data.code, 'IDLE_TIMEOUT');
+
+  // 5 intentos fallidos bloquean temporalmente la cuenta (423 Locked)
+  for (let k = 0; k < 4; k++) {
+    assert.equal((await call('/auth/login', { method: 'POST', body: { username: 'lector', password: 'WrongPass1' } })).status, 401);
+  }
+  const lockedRes = await call('/auth/login', { method: 'POST', body: { username: 'lector', password: 'WrongPass1' } });
+  assert.equal(lockedRes.status, 423);
+  assert.equal(lockedRes.data.code, 'ACCOUNT_LOCKED');
+});

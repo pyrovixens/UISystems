@@ -1,0 +1,920 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { api, downloadExcel, openPdf, notifyRevisionesChanged } from '../api.js';
+import { Badge, FormModal, Modal, SearchInput, useOptions, useUi } from '../components/ui.jsx';
+import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
+import { ExcelImportModal } from '../components/excelModal.jsx';
+import { useAuth } from '../auth.jsx';
+
+const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
+const TIPOS_CAMPO = [
+  ['text', 'Texto'],
+  ['number', 'Número'],
+  ['date', 'Fecha'],
+  ['select', 'Lista desplegable'],
+  ['checkbox', 'Sí / No'],
+];
+
+const getVal = (row, campo) => {
+  if (campo.sistema) return row[campo.clave];
+  return row.extras?.[campo.clave];
+};
+
+const formatPlainVal = (val, campo) => {
+  if (campo.tipo === 'checkbox') return val ? 'Sí' : 'No';
+  if (val == null || val === '') return '-';
+  return String(val);
+};
+
+function compareRows(a, b, campo, dir) {
+  const va = getVal(a, campo);
+  const vb = getVal(b, campo);
+  const mult = dir === 'desc' ? -1 : 1;
+  if (va == null || va === '') return (vb == null || vb === '') ? 0 : 1;
+  if (vb == null || vb === '') return -1;
+  if (campo.tipo === 'number' || (typeof va === 'number' && typeof vb === 'number')) {
+    return (Number(va) - Number(vb)) * mult;
+  }
+  return String(va).localeCompare(String(vb), 'es', { numeric: true, sensitivity: 'base' }) * mult;
+}
+
+function ConfigurarCeldasModal({ ambito, camposIniciales, onClose, onSaved }) {
+  const { toast } = useUi();
+  const [list, setList] = useState(() => camposIniciales.map((c) => ({ ...c, visible: !!c.visible })));
+  const [nuevo, setNuevo] = useState({ etiqueta: '', tipo: 'text', opciones: '' });
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const upd = (idx, patch) => setList((s) => s.map((x, i) => (i === idx ? { ...x, ...patch } : x)));
+  const move = (idx, delta) => setList((s) => {
+    const j = idx + delta;
+    if (j < 0 || j >= s.length) return s;
+    const copy = [...s];
+    [copy[idx], copy[j]] = [copy[j], copy[idx]];
+    return copy;
+  });
+  const remove = (idx) => setList((s) => s.filter((_, i) => i !== idx));
+
+  const addCampo = () => {
+    const et = nuevo.etiqueta.trim();
+    if (!et) return setErr('Ingrese un nombre para la nueva celda.');
+    setErr('');
+    setList((s) => [...s, {
+      clave: '',
+      etiqueta: et,
+      tipo: nuevo.tipo,
+      opciones: nuevo.tipo === 'select' ? nuevo.opciones : '',
+      visible: true,
+      sistema: 0,
+    }]);
+    setNuevo({ etiqueta: '', tipo: 'text', opciones: '' });
+  };
+
+  const guardar = async () => {
+    if (list.some((c) => !c.etiqueta.trim())) return setErr('Todas las celdas deben tener un nombre.');
+    setSaving(true); setErr('');
+    try {
+      const saved = await api(`/campos/${ambito}`, { method: 'PUT', body: { campos: list } });
+      toast.success('Configuración de celdas guardada');
+      onSaved(saved);
+      onClose();
+    } catch (e) {
+      setErr(e.message);
+      setSaving(false);
+    }
+  };
+
+  const restablecer = async () => {
+    try {
+      const saved = await api(`/campos/${ambito}/restablecer`, { method: 'POST' });
+      setList(saved.map((c) => ({ ...c, visible: !!c.visible })));
+      toast.info('Nombres y orden base restablecidos');
+      onSaved(saved);
+    } catch (e) { setErr(e.message); }
+  };
+
+  return (
+    <Modal title={`Configurar celdas · ${ambito === 'inventario' ? 'Inventario por Unidad' : 'Inventario General'}`} onClose={onClose}
+      footer={<>
+        <button type="button" className="btn sm" onClick={restablecer} style={{ marginRight: 'auto' }}>Restablecer base</button>
+        <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+        <button type="button" className="btn primary" disabled={saving} onClick={guardar}>{saving ? 'Guardando…' : 'Guardar celdas'}</button>
+      </>}>
+      <div className="info-banner">
+        Cambia el nombre de cualquier celda, reordena con <b>▲ / ▼</b>, oculta columnas o agrega nuevas celdas personalizadas (también se incluirán al exportar e importar Excel).
+      </div>
+      {err && <div className="error">{err}</div>}
+
+      <div className="campos-list">
+        {list.map((c, idx) => (
+          <div key={c.clave || `new-${idx}`} className="campo-row">
+            <div className="campo-order">
+              <button type="button" className="btn sm icon-btn" disabled={idx === 0} onClick={() => move(idx, -1)} title="Subir">▲</button>
+              <button type="button" className="btn sm icon-btn" disabled={idx === list.length - 1} onClick={() => move(idx, 1)} title="Bajar">▼</button>
+            </div>
+            <label className="campo-vis" title="Mostrar en tabla / casillas">
+              <input type="checkbox" checked={!!c.visible} onChange={(e) => upd(idx, { visible: e.target.checked })} />
+            </label>
+            <div className="campo-inputs">
+              <input value={c.etiqueta} onChange={(e) => upd(idx, { etiqueta: e.target.value })} placeholder="Nombre de la celda" />
+              {!c.sistema ? (
+                <div className="campo-sub">
+                  <select value={c.tipo} onChange={(e) => upd(idx, { tipo: e.target.value })}>
+                    {TIPOS_CAMPO.map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+                  </select>
+                  {c.tipo === 'select' && (
+                    <input value={c.opciones || ''} onChange={(e) => upd(idx, { opciones: e.target.value })} placeholder="Opciones separadas por coma (ej: Alta, Media, Baja)" />
+                  )}
+                </div>
+              ) : (
+                <span className="muted" style={{ fontSize: '0.74rem' }}>Celda base ({c.clave})</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center' }}>
+              {!c.sistema
+                ? <button type="button" className="icon-close sm" title="Eliminar celda personalizada" onClick={() => remove(idx)}>×</button>
+                : <span className="badge" style={{ fontSize: '0.68rem' }}>base</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="card" style={{ marginTop: 12, marginBottom: 0 }}>
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>+ Agregar nueva celda personalizada</div>
+        <div className="form-grid">
+          <div>
+            <label>Nombre de la celda *</label>
+            <input value={nuevo.etiqueta} onChange={(e) => setNuevo({ ...nuevo, etiqueta: e.target.value })}
+              placeholder="Ej: Código SAP, Marca, Lote, Sector…"
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addCampo(); } }} />
+          </div>
+          <div>
+            <label>Tipo de dato</label>
+            <select value={nuevo.tipo} onChange={(e) => setNuevo({ ...nuevo, tipo: e.target.value })}>
+              {TIPOS_CAMPO.map(([k, lbl]) => <option key={k} value={k}>{lbl}</option>)}
+            </select>
+          </div>
+          {nuevo.tipo === 'select' && (
+            <div className="full">
+              <label>Opciones (separadas por coma)</label>
+              <input value={nuevo.opciones} onChange={(e) => setNuevo({ ...nuevo, opciones: e.target.value })} placeholder="Ej: Nuevo, Reacondicionado, Reserva" />
+            </div>
+          )}
+        </div>
+        <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+          <button type="button" className="btn" onClick={addCampo}>+ Agregar celda</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone }) {
+  const { toast } = useUi();
+  const [cuarteles, setCuarteles] = useState([]);
+  const [unidades, setUnidades] = useState([]);
+  const [tipoDestino, setTipoDestino] = useState('ubicacion'); // ubicacion | unidad | cuartel
+  const [cuartelId, setCuartelId] = useState('');
+  const [unidadId, setUnidadId] = useState('');
+  const [ubicacion, setUbicacion] = useState('');
+  const [motivo, setMotivo] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api('/cuarteles').then(setCuarteles).catch(() => {});
+    api('/unidades').then(setUnidades).catch(() => {});
+  }, []);
+
+  const unidadesFiltradas = tipoDestino === 'cuartel'
+    ? unidades.filter((u) => String(u.cuartel_id || '') === String(cuartelId))
+    : unidades;
+
+  const changeTipo = (t) => {
+    setTipoDestino(t);
+    setErr('');
+    if (t === 'ubicacion') { setCuartelId(''); setUnidadId(''); }
+    if (t === 'unidad') { setCuartelId(''); }
+    if (t === 'cuartel') { setUnidadId(''); }
+  };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (tipoDestino === 'ubicacion' && !ubicacion.trim()) return setErr('Ingrese la nueva cajonera o ubicación.');
+    if (tipoDestino === 'cuartel' && !cuartelId) return setErr('Seleccione el cuartel de destino.');
+    if ((tipoDestino === 'unidad' || tipoDestino === 'cuartel') && !unidadId) return setErr('Seleccione la unidad o vehículo de destino.');
+    setSaving(true); setErr('');
+    try {
+      const payload = {
+        ids: selectedRows.map((r) => r.id),
+        tipo_destino: tipoDestino,
+        unidad_id: tipoDestino === 'ubicacion' ? null : Number(unidadId),
+        ubicacion: tipoDestino === 'ubicacion' ? ubicacion.trim() : (ubicacion.trim() || undefined),
+        motivo: motivo.trim() || null,
+      };
+      const r = await api('/inventario/traslado', { method: 'POST', body: payload });
+      notifyRevisionesChanged();
+      const aviso = (r.cambio_unidad || r.cambio_cuartel)
+        ? ` Se notificó automáticamente a Supervisores para toma de conocimiento.`
+        : ' Escalado a Revisión Supervisor.';
+      toast.success(`${r.movidos} ítem(s) trasladados correctamente.${aviso}`, 6000);
+      onDone();
+      onClose();
+    } catch (ex) {
+      setErr(ex.message);
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={`Traslado masivo (${selectedRows.length} ítem${selectedRows.length === 1 ? '' : 's'})`} onClose={onClose}
+      footer={<>
+        <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+        <button type="submit" form="traslado-form" className="btn primary" disabled={saving}>
+          {saving ? 'Trasladando…' : `Mover ${selectedRows.length} ítem(s)`}
+        </button>
+      </>}>
+      <form id="traslado-form" onSubmit={submit}>
+        {err && <div className="error">{err}</div>}
+
+        <div style={{ marginBottom: 12 }}>
+          <label>Tipo de movimiento masivo</label>
+          <div className="radio-group" role="radiogroup" aria-label="Tipo de movimiento masivo">
+            <label className={`radio-card${tipoDestino === 'ubicacion' ? ' active' : ''}`}>
+              <input type="radio" name="tipo_destino" value="ubicacion" checked={tipoDestino === 'ubicacion'} onChange={() => changeTipo('ubicacion')} />
+              <span><b>📦 Misma unidad · Cajonera / Ubicación</b><small className="muted">Agrupa todos en el mismo lugar</small></span>
+            </label>
+            <label className={`radio-card${tipoDestino === 'unidad' ? ' active' : ''}`}>
+              <input type="radio" name="tipo_destino" value="unidad" checked={tipoDestino === 'unidad'} onChange={() => changeTipo('unidad')} />
+              <span><b>🚒 Otra unidad / vehículo</b><small className="muted">Notifica a Supervisores</small></span>
+            </label>
+            <label className={`radio-card${tipoDestino === 'cuartel' ? ' active' : ''}`}>
+              <input type="radio" name="tipo_destino" value="cuartel" checked={tipoDestino === 'cuartel'} onChange={() => changeTipo('cuartel')} />
+              <span><b>🏢 Otro cuartel</b><small className="muted">Elige cuartel y unidad destino</small></span>
+            </label>
+          </div>
+        </div>
+
+        {(tipoDestino === 'unidad' || tipoDestino === 'cuartel') && (
+          <div className="info-banner">
+            🔔 Al mover ítems a <b>otra unidad o cuartel</b>, se enviará automáticamente una <b>notificación a los Supervisores</b> y se registrará en Revisión Supervisor para toma de conocimiento.
+          </div>
+        )}
+
+        <datalist id="cajoneras-traslado">
+          {cajonerasSugeridas.map((c) => <option key={c} value={c} />)}
+        </datalist>
+
+        <div className="form-grid">
+          {tipoDestino === 'cuartel' && (
+            <div>
+              <label>Cuartel de destino *</label>
+              <select required value={cuartelId} onChange={(e) => { setCuartelId(e.target.value); setUnidadId(''); }}>
+                <option value="">— Seleccionar cuartel —</option>
+                {cuarteles.map((c) => <option key={c.id} value={c.id}>{c.codigo ? `${c.codigo} · ` : ''}{c.nombre}</option>)}
+              </select>
+            </div>
+          )}
+
+          {(tipoDestino === 'unidad' || tipoDestino === 'cuartel') && (
+            <div>
+              <label>Unidad / Vehículo de destino *</label>
+              <select required value={unidadId} disabled={tipoDestino === 'cuartel' && !cuartelId} onChange={(e) => setUnidadId(e.target.value)}>
+                <option value="">— Seleccionar unidad —</option>
+                {unidadesFiltradas.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.codigo ? `${u.codigo} · ` : ''}{u.nombre}{u.cuartel && tipoDestino === 'unidad' ? ` (${u.cuartel})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className={tipoDestino === 'ubicacion' ? 'full' : ''}>
+            <label>
+              {tipoDestino === 'ubicacion' ? 'Nueva cajonera / ubicación *' : 'Nueva cajonera / ubicación (opcional — vacío conserva actual)'}
+            </label>
+            <input
+              list="cajoneras-traslado"
+              required={tipoDestino === 'ubicacion'}
+              placeholder="Ej: Cajonera 2, Cabina, Bodega Norte…"
+              value={ubicacion}
+              onChange={(e) => setUbicacion(e.target.value)}
+            />
+          </div>
+
+          <div className="full">
+            <label>Motivo / observación del traslado (opcional)</label>
+            <input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ej: Apoyo operativo, reordenamiento de cajoneras, mantención…" />
+          </div>
+        </div>
+
+        <div style={{ marginTop: 12 }}>
+          <label>Ítems seleccionados ({selectedRows.length})</label>
+          <div className="summary-chips" style={{ maxHeight: 110, overflowY: 'auto' }}>
+            {selectedRows.map((r) => (
+              <span key={r.id} className="badge">{r.implemento} ({r.unidad}{r.ubicacion ? ` · ${r.ubicacion}` : ''})</span>
+            ))}
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function InventarioBoard({ ambito, title, defaults }) {
+  const isInv = ambito === 'inventario';
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const unidadesOpts = useOptions(isInv ? 'unidades' : null, (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
+
+  const [campos, setCampos] = useState([]);
+  const [rows, setRows] = useState([]);
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState(() => searchParams.get('q') || '');
+
+  const viewKey = `iup_view_${ambito}`;
+  const [vista, setVista] = useState(() => localStorage.getItem(viewKey) || 'tabla'); // tabla | casillas | extensible
+  const [sortBy, setSortBy] = useState(() => (isInv ? 'unidad' : 'nombre'));
+  const [sortDir, setSortDir] = useState('asc');
+  const [groupBy, setGroupBy] = useState('');
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
+
+  const [edit, setEdit] = useState(null);
+  const [showConfig, setShowConfig] = useState(false);
+  const [impExcel, setImpExcel] = useState(false);
+  const [fallaItem, setFallaItem] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [showTraslado, setShowTraslado] = useState(false);
+
+  const changeVista = (v) => {
+    setVista(v);
+    try { localStorage.setItem(viewKey, v); } catch { /* ignore */ }
+  };
+
+  const fv = isInv ? {
+    unidad_id: searchParams.get('unidad_id') || '',
+    categoria: searchParams.get('categoria') || '',
+    estado: searchParams.get('estado') || '',
+    ubicacion: searchParams.get('ubicacion') || '',
+    descuadrados: searchParams.get('descuadrados') || '',
+    por_vencer: searchParams.get('por_vencer') || '',
+  } : {
+    categoria: searchParams.get('categoria') || '',
+  };
+  const fvKey = JSON.stringify(fv);
+
+  const setFilter = (name, val) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set(name, val); else next.delete(name);
+    setSearchParams(next, { replace: true });
+  };
+  const clearFilters = () => {
+    setQ('');
+    setSearchParams({}, { replace: true });
+  };
+  const hasFilters = !!q || Object.values(fv).some(Boolean);
+
+  const loadCampos = useCallback(() => {
+    api(`/campos/${ambito}`).then(setCampos).catch(() => {});
+  }, [ambito]);
+
+  const loadRows = useCallback(() => {
+    const params = JSON.parse(fvKey);
+    const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
+    api(`/${ambito}${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+  }, [ambito, fvKey]);
+
+  useEffect(() => { loadCampos(); }, [loadCampos]);
+  useEffect(() => { loadRows(); }, [loadRows]);
+
+  const labelOf = useCallback((clave, fallback) => campos.find((c) => c.clave === clave)?.etiqueta || fallback, [campos]);
+  const visibleCampos = useMemo(() => campos.filter((c) => c.visible), [campos]);
+  const customCampos = useMemo(() => campos.filter((c) => !c.sistema), [campos]);
+
+  const isLocked = (r) => isInv && !can('revisiones', 'modificar') && !!r.en_revision_supervisor;
+  const canBulk = isInv && can('inventario', 'modificar');
+
+  const filteredSorted = useMemo(() => {
+    const base = q
+      ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q.toLowerCase()))
+      : rows;
+    const campo = campos.find((c) => c.clave === sortBy) || campos[0];
+    if (!campo) return base;
+    return [...base].sort((a, b) => compareRows(a, b, campo, sortDir));
+  }, [rows, q, campos, sortBy, sortDir]);
+
+  const selectableVisible = useMemo(() => filteredSorted.filter((r) => !isLocked(r)), [filteredSorted]); // eslint-disable-line
+  const selectedRows = useMemo(() => rows.filter((r) => selectedIds.has(r.id)), [rows, selectedIds]);
+  const allVisibleSelected = selectableVisible.length > 0 && selectableVisible.every((r) => selectedIds.has(r.id));
+
+  const toggleSelect = (id) => setSelectedIds((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((s) => {
+        const n = new Set(s);
+        selectableVisible.forEach((r) => n.delete(r.id));
+        return n;
+      });
+    } else {
+      setSelectedIds((s) => new Set([...s, ...selectableVisible.map((r) => r.id)]));
+    }
+  };
+
+  const quickCounts = useMemo(() => {
+    if (!isInv) return null;
+    const hoyPlus30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+    return {
+      total: rows.length,
+      descuadrados: rows.filter((r) => r.diferencia !== 0).length,
+      por_vencer: rows.filter((r) => r.fecha_vencimiento && r.fecha_vencimiento <= hoyPlus30).length,
+      alertas: rows.filter((r) => r.estado === 'danado' || r.estado === 'faltante').length,
+    };
+  }, [isInv, rows]);
+
+  const grouped = useMemo(() => {
+    if (!groupBy) return [{ key: '__all__', label: null, items: filteredSorted }];
+    const campo = campos.find((c) => c.clave === groupBy);
+    const map = new Map();
+    for (const r of filteredSorted) {
+      const raw = campo ? getVal(r, campo) : r[groupBy];
+      const lbl = raw == null || raw === '' ? 'Sin asignar' : (campo?.tipo === 'checkbox' ? (raw ? 'Sí' : 'No') : String(raw));
+      if (!map.has(lbl)) map.set(lbl, []);
+      map.get(lbl).push(r);
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }))
+      .map(([label, items]) => ({ key: label, label, items }));
+  }, [filteredSorted, groupBy, campos]);
+
+  const toggleSort = (clave) => {
+    if (sortBy === clave) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortBy(clave); setSortDir('asc'); }
+  };
+
+  const toggleExpand = (id) => setExpanded((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  const toggleGroup = (k) => setCollapsedGroups((s) => {
+    const n = new Set(s);
+    if (n.has(k)) n.delete(k); else n.add(k);
+    return n;
+  });
+
+  // Campos para el formulario Crear / Editar (base con etiquetas programadas + celdas personalizadas)
+  const formFields = useMemo(() => {
+    const base = isInv ? [
+      { name: 'unidad_id', label: labelOf('unidad', 'Unidad'), required: true, optionsFrom: { resource: 'unidades' } },
+      { name: 'implemento_id', label: labelOf('implemento', 'Implemento'), required: true, optionsFrom: { resource: 'implementos', label: (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}` } },
+      { name: 'cantidad_esperada', label: labelOf('cantidad_esperada', 'Esperado'), type: 'number' },
+      { name: 'cantidad_actual', label: labelOf('cantidad_actual', 'Actual'), type: 'number' },
+      { name: 'estado', label: labelOf('estado', 'Estado'), options: ESTADOS_ITEM, type: 'select' },
+      { name: 'numero_serie', label: labelOf('numero_serie', 'Serie') },
+      { name: 'fecha_vencimiento', label: labelOf('fecha_vencimiento', 'Vence'), type: 'date' },
+      { name: 'ubicacion', label: labelOf('ubicacion', 'Ubicación') },
+    ] : [
+      { name: 'codigo', label: labelOf('codigo', 'Código') },
+      { name: 'nombre', label: labelOf('nombre', 'Nombre'), required: true },
+      { name: 'categoria', label: labelOf('categoria', 'Categoría'), options: CATEGORIAS, type: 'select' },
+      { name: 'vida_util_meses', label: labelOf('vida_util_meses', 'Vida útil (meses)'), type: 'number' },
+      { name: 'descripcion', label: labelOf('descripcion', 'Descripción'), type: 'textarea' },
+    ];
+    const extraFields = customCampos.map((c) => ({
+      name: `extra__${c.clave}`,
+      label: c.etiqueta,
+      type: c.tipo === 'select' ? 'select' : c.tipo,
+      options: c.tipo === 'select' ? String(c.opciones || '').split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+    }));
+    return [...base, ...extraFields];
+  }, [isInv, labelOf, customCampos]);
+
+  const openEdit = (row) => {
+    const flat = { ...row };
+    for (const c of customCampos) flat[`extra__${c.clave}`] = row.extras?.[c.clave] ?? (c.tipo === 'checkbox' ? 0 : '');
+    setEdit(flat);
+  };
+
+  const openNew = () => {
+    const init = { ...defaults };
+    if (isInv && fv.unidad_id) init.unidad_id = fv.unidad_id;
+    for (const c of customCampos) init[`extra__${c.clave}`] = c.tipo === 'checkbox' ? 0 : '';
+    setEdit(init);
+  };
+
+  const saveRecord = async (data) => {
+    const payload = {};
+    const extras = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (k.startsWith('extra__')) extras[k.slice(7)] = v === '' ? null : v;
+      else payload[k] = v;
+    }
+    if (customCampos.length) payload.extras = extras;
+
+    if (edit.id) {
+      await api(`/${ambito}/${edit.id}`, { method: 'PUT', body: payload });
+      toast.success(isInv ? 'Inventario actualizado y escalado a Supervisor' : 'Registro actualizado');
+    } else {
+      await api(`/${ambito}`, { method: 'POST', body: payload });
+      toast.success(isInv ? 'Ingreso registrado y escalado a Supervisor' : 'Registro creado');
+    }
+    if (isInv) notifyRevisionesChanged();
+    loadRows();
+  };
+
+  const delRecord = async (row) => {
+    if (!(await confirm('¿Eliminar este registro? Esta acción no se puede deshacer.', { confirmText: 'Eliminar' }))) return;
+    try {
+      await api(`/${ambito}/${row.id}`, { method: 'DELETE' });
+      toast.success('Registro eliminado');
+      loadRows();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const renderCell = (r, c) => {
+    const v = getVal(r, c);
+    if (isInv && c.clave === 'unidad') {
+      return can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad;
+    }
+    if (isInv && c.clave === 'diferencia') {
+      return <b style={{ color: r.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{r.diferencia > 0 ? '+' : ''}{r.diferencia}</b>;
+    }
+    if (isInv && c.clave === 'estado') return <Badge v={r.estado} />;
+    if (c.clave === 'implemento' || c.clave === 'nombre') return <b>{v || '-'}</b>;
+    return formatPlainVal(v, c);
+  };
+
+  const renderActions = (r) => (
+    <div className="actions" style={{ justifyContent: 'flex-end' }}>
+      {isInv && can('fallas', 'escribir') && (
+        <button className="btn sm" title="Reportar falla" onClick={(e) => { e.stopPropagation(); setFallaItem(r); }}>⚠ Falla</button>
+      )}
+      {isLocked(r) ? (
+        <span className="badge b-en_revision">🔒 En revisión</span>
+      ) : (
+        <>
+          {can(ambito, 'modificar') && <button className="btn sm" onClick={(e) => { e.stopPropagation(); openEdit(r); }}>Editar</button>}
+          {can(ambito, 'borrar') && <button className="btn sm danger" onClick={(e) => { e.stopPropagation(); delRecord(r); }}>× Borrar</button>}
+        </>
+      )}
+    </div>
+  );
+
+  const cajonerasOpts = useMemo(() => (
+    isInv ? [...new Set(rows.map((r) => (r.ubicacion || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })) : []
+  ), [isInv, rows]);
+
+  const exportPath = isInv
+    ? `/inventario/exportar${searchParams.toString() ? '?' + searchParams.toString() : ''}`
+    : `/implementos/exportar${fv.categoria ? '?categoria=' + encodeURIComponent(fv.categoria) : ''}`;
+  const pdfPath = isInv
+    ? `/inventario${searchParams.toString() ? '?' + searchParams.toString() : ''}`
+    : `/implementos${fv.categoria ? '?categoria=' + encodeURIComponent(fv.categoria) : ''}`;
+
+  const groupableOptions = isInv
+    ? [
+        ['', 'Sin agrupar'],
+        ['unidad', labelOf('unidad', 'Unidad')],
+        ['categoria', labelOf('categoria', 'Categoría')],
+        ['estado', labelOf('estado', 'Estado')],
+        ['ubicacion', labelOf('ubicacion', 'Ubicación')],
+        ...customCampos.filter((c) => c.tipo === 'select' || c.tipo === 'text').map((c) => [c.clave, c.etiqueta]),
+      ]
+    : [
+        ['', 'Sin agrupar'],
+        ['categoria', labelOf('categoria', 'Categoría')],
+        ...customCampos.filter((c) => c.tipo === 'select' || c.tipo === 'text').map((c) => [c.clave, c.etiqueta]),
+      ];
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>{title} <span className="muted" style={{ fontSize: '0.85rem', fontWeight: 400 }}>({filteredSorted.length})</span></h1>
+        <div className="actions">
+          {can(ambito, 'modificar') && <button className="btn" title="Configurar celdas y columnas" onClick={() => setShowConfig(true)}>⚙️ Celdas</button>}
+          {can('reportes') && <button className="btn" title="Exportar inventario completo a PDF" onClick={() => openPdf(pdfPath)}>📄 PDF</button>}
+          <button className="btn" title="Exportar a Excel" onClick={() => downloadExcel(exportPath, `${ambito}.xlsx`)}>📤 Excel</button>
+          {can(ambito, 'escribir') && <button className="btn" title="Importar desde Excel / CSV" onClick={() => setImpExcel(true)}>📥 Importar</button>}
+          {can(ambito, 'escribir') && <button className="btn primary" onClick={openNew}>+ Nuevo</button>}
+        </div>
+      </div>
+
+      {err && <div className="error">{err}</div>}
+
+      {/* Accesos rápidos de estado (solo en Inventario por unidad) */}
+      {isInv && quickCounts && (
+        <div className="quick-strip">
+          <button type="button" className={`quick-chip${!fv.descuadrados && !fv.por_vencer && !fv.estado ? ' active' : ''}`}
+            onClick={() => { const n = new URLSearchParams(searchParams); n.delete('descuadrados'); n.delete('por_vencer'); n.delete('estado'); setSearchParams(n, { replace: true }); }}>
+            Todos <b>{quickCounts.total}</b>
+          </button>
+          <button type="button" className={`quick-chip${fv.descuadrados === '1' ? ' active' : ''}`}
+            onClick={() => setFilter('descuadrados', fv.descuadrados === '1' ? '' : '1')}>
+            Descuadrados <b style={{ color: quickCounts.descuadrados ? 'var(--danger)' : undefined }}>{quickCounts.descuadrados}</b>
+          </button>
+          <button type="button" className={`quick-chip${fv.por_vencer === '1' ? ' active' : ''}`}
+            onClick={() => setFilter('por_vencer', fv.por_vencer === '1' ? '' : '1')}>
+            Por vencer (30d) <b style={{ color: quickCounts.por_vencer ? 'var(--ambar)' : undefined }}>{quickCounts.por_vencer}</b>
+          </button>
+          <button type="button" className={`quick-chip${fv.estado === 'danado' ? ' active' : ''}`}
+            onClick={() => setFilter('estado', fv.estado === 'danado' ? '' : 'danado')}>
+            Dañados
+          </button>
+          <button type="button" className={`quick-chip${fv.estado === 'faltante' ? ' active' : ''}`}
+            onClick={() => setFilter('estado', fv.estado === 'faltante' ? '' : 'faltante')}>
+            Faltantes
+          </button>
+          <button type="button" className={`quick-chip${groupBy === 'ubicacion' ? ' active' : ''}`}
+            onClick={() => {
+              if (groupBy === 'ubicacion') { setGroupBy(''); }
+              else { setSortBy('ubicacion'); setSortDir('asc'); setGroupBy('ubicacion'); }
+            }}>
+            📦 Por {labelOf('ubicacion', 'Cajonera')}
+          </button>
+        </div>
+      )}
+
+      {/* Barra de búsqueda, filtros, ordenamiento rápido y selector de vista */}
+      <div className="inv-toolbar">
+        <div className="filters" style={{ marginBottom: 0, flex: '1 1 360px' }}>
+          <SearchInput placeholder="Buscar en cualquier celda…" value={q} onChange={setQ} />
+          {isInv && (
+            <select value={fv.unidad_id} onChange={(e) => setFilter('unidad_id', e.target.value)}>
+              <option value="">{labelOf('unidad', 'Unidad')}: todas</option>
+              {unidadesOpts.map((u) => <option key={u.value} value={u.value}>{u.label}</option>)}
+            </select>
+          )}
+          <select value={fv.categoria} onChange={(e) => setFilter('categoria', e.target.value)}>
+            <option value="">{labelOf('categoria', 'Categoría')}: todas</option>
+            {CATEGORIAS.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          {isInv && (
+            <select value={fv.estado} onChange={(e) => setFilter('estado', e.target.value)}>
+              <option value="">{labelOf('estado', 'Estado')}: todos</option>
+              {ESTADOS_ITEM.map((e) => <option key={e} value={e}>{e}</option>)}
+            </select>
+          )}
+          {isInv && (cajonerasOpts.length > 0 || fv.ubicacion) && (
+            <select value={fv.ubicacion} onChange={(e) => setFilter('ubicacion', e.target.value)}>
+              <option value="">{labelOf('ubicacion', 'Cajonera')}: todas</option>
+              {cajonerasOpts.map((u) => <option key={u} value={u}>{u}</option>)}
+            </select>
+          )}
+          {hasFilters && <button type="button" className="btn sm" onClick={clearFilters}>× Limpiar</button>}
+        </div>
+
+        <div className="inv-controls">
+          <div className="sort-box">
+            <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} title="Ordenar por">
+              {campos.map((c) => <option key={c.clave} value={c.clave}>Orden: {c.etiqueta}</option>)}
+            </select>
+            <button type="button" className="btn sm" onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))} title="Cambiar dirección de orden">
+              {sortDir === 'asc' ? '↑ A-Z' : '↓ Z-A'}
+            </button>
+          </div>
+
+          <select value={groupBy} onChange={(e) => setGroupBy(e.target.value)} style={{ width: 'auto', minWidth: 145 }} title="Agrupar por">
+            {groupableOptions.map(([k, lbl]) => <option key={k} value={k}>{k ? `Grupo: ${lbl}` : lbl}</option>)}
+          </select>
+
+          <div className="view-switch" role="group" aria-label="Modo de visualización">
+            <button type="button" className={`view-btn${vista === 'tabla' ? ' active' : ''}`} onClick={() => changeVista('tabla')} title="Vista tabla">📋 Tabla</button>
+            <button type="button" className={`view-btn${vista === 'casillas' ? ' active' : ''}`} onClick={() => changeVista('casillas')} title="Vista casillas">▦ Casillas</button>
+            <button type="button" className={`view-btn${vista === 'extensible' ? ' active' : ''}`} onClick={() => changeVista('extensible')} title="Listado extensible">☰ Extensible</button>
+          </div>
+        </div>
+      </div>
+
+      {vista === 'extensible' && filteredSorted.length > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 8 }}>
+          <button type="button" className="btn sm" onClick={() => setExpanded(new Set(filteredSorted.map((r) => r.id)))}>Expandir todo</button>
+          <button type="button" className="btn sm" onClick={() => setExpanded(new Set())}>Contraer todo</button>
+        </div>
+      )}
+
+      {canBulk && selectedRows.length > 0 && (
+        <div className="bulk-bar">
+          <span><b>{selectedRows.length}</b> ítem(s) seleccionado(s)</span>
+          <div className="actions">
+            {!allVisibleSelected && selectableVisible.length > selectedRows.length && (
+              <button type="button" className="btn sm" onClick={toggleSelectAll}>Seleccionar todos ({selectableVisible.length})</button>
+            )}
+            <button type="button" className="btn sm primary" onClick={() => setShowTraslado(true)}>⇄ Mover / Trasladar</button>
+            <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>× Quitar</button>
+          </div>
+        </div>
+      )}
+
+      {!filteredSorted.length && (
+        <div className="card muted" style={{ textAlign: 'center', padding: '1.8rem' }}>Sin registros para los filtros seleccionados.</div>
+      )}
+
+      {/* Renderizado agrupado o plano según el modo elegido */}
+      {filteredSorted.length > 0 && grouped.map((grp) => {
+        const isGrpCollapsed = collapsedGroups.has(grp.key);
+        return (
+          <div key={grp.key} style={{ marginBottom: groupBy ? 14 : 0 }}>
+            {grp.label && (
+              <button type="button" className="group-bar" onClick={() => toggleGroup(grp.key)}>
+                <span>{isGrpCollapsed ? '▸' : '▾'} <b>{grp.label}</b></span>
+                <span className="badge">{grp.items.length}</span>
+              </button>
+            )}
+
+            {!isGrpCollapsed && vista === 'tabla' && (
+              <div className="table-wrap">
+                <table className="responsive">
+                  <thead>
+                    <tr>
+                      {canBulk && (
+                        <th style={{ width: 34 }}>
+                          <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAll} title="Seleccionar todos" aria-label="Seleccionar todos" />
+                        </th>
+                      )}
+                      {visibleCampos.map((c) => (
+                        <th key={c.clave} className="sortable-th" onClick={() => toggleSort(c.clave)}>
+                          <span>{c.etiqueta}</span>
+                          {sortBy === c.clave && <span className="sort-ind">{sortDir === 'asc' ? ' ▲' : ' ▼'}</span>}
+                        </th>
+                      ))}
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grp.items.map((r) => (
+                      <tr key={r.id} className={selectedIds.has(r.id) ? 'row-selected' : undefined}>
+                        {canBulk && (
+                          <td data-label="Sel.">
+                            <input type="checkbox" disabled={isLocked(r)} checked={selectedIds.has(r.id)} onChange={() => toggleSelect(r.id)} aria-label={`Seleccionar ${r.implemento}`} />
+                          </td>
+                        )}
+                        {visibleCampos.map((c) => (
+                          <td key={c.clave} data-label={c.etiqueta}>{renderCell(r, c)}</td>
+                        ))}
+                        <td className="actions-cell">{renderActions(r)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {!isGrpCollapsed && vista === 'casillas' && (
+              <div className="inv-tiles">
+                {grp.items.map((r) => (
+                  <div key={r.id} className={`inv-tile${selectedIds.has(r.id) ? ' selected' : ''}`}>
+                    <div className="tile-head">
+                      {canBulk && (
+                        <input type="checkbox" disabled={isLocked(r)} checked={selectedIds.has(r.id)} onChange={() => toggleSelect(r.id)}
+                          aria-label={`Seleccionar ${r.implemento}`} style={{ marginTop: 2, flexShrink: 0 }} />
+                      )}
+                      <div className="tile-head-text">
+                        <div className="tile-title" title={isInv ? r.implemento : r.nombre}>{isInv ? r.implemento : r.nombre}</div>
+                        <div className="tile-sub">
+                          {isInv
+                            ? <>{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad} · {r.categoria}</>
+                            : <>{r.codigo ? `${r.codigo} · ` : ''}{r.categoria}</>}
+                        </div>
+                      </div>
+                      {isInv && <Badge v={r.estado} />}
+                    </div>
+
+                    <div className="tile-fields">
+                      {visibleCampos
+                        .filter((c) => !['implemento', 'nombre', 'unidad', 'estado', 'categoria'].includes(c.clave))
+                        .map((c) => {
+                          const rawTxt = formatPlainVal(getVal(r, c), c);
+                          return (
+                            <div key={c.clave} className="tile-kv">
+                              <span className="tk" title={c.etiqueta}>{c.etiqueta}</span>
+                              <span className="tv" title={rawTxt}>{renderCell(r, c)}</span>
+                            </div>
+                          );
+                        })}
+                    </div>
+
+                    <div className="tile-foot">{renderActions(r)}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!isGrpCollapsed && vista === 'extensible' && (
+              <div className="ext-list">
+                {grp.items.map((r) => {
+                  const open = expanded.has(r.id);
+                  return (
+                    <div key={r.id} className={`ext-item${open ? ' open' : ''}${selectedIds.has(r.id) ? ' selected' : ''}`}>
+                      <div className="ext-head" role="button" tabIndex={0} onClick={() => toggleExpand(r.id)}
+                        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && toggleExpand(r.id)}>
+                        {canBulk && (
+                          <input type="checkbox" disabled={isLocked(r)} checked={selectedIds.has(r.id)}
+                            onClick={(e) => e.stopPropagation()} onChange={() => toggleSelect(r.id)}
+                            aria-label={`Seleccionar ${r.implemento}`} style={{ flexShrink: 0 }} />
+                        )}
+                        <span className="ext-chev">{open ? '▾' : '▸'}</span>
+                        <div className="ext-main">
+                          <b>{isInv ? r.implemento : r.nombre}</b>
+                          <span className="muted" style={{ fontSize: '0.8rem' }}>
+                            {isInv ? `${r.unidad} · ${r.categoria}${r.ubicacion ? ` · ${r.ubicacion}` : ''}` : `${r.codigo ? r.codigo + ' · ' : ''}${r.categoria}`}
+                          </span>
+                        </div>
+                        <div className="ext-summary">
+                          {isInv && (
+                            <>
+                              <span className="badge">
+                                {labelOf('cantidad_actual', 'Act')}: <b>{r.cantidad_actual}</b> / {r.cantidad_esperada}
+                              </span>
+                              {r.diferencia !== 0 && (
+                                <span className="badge b-error">{r.diferencia > 0 ? '+' : ''}{r.diferencia}</span>
+                              )}
+                              <Badge v={r.estado} />
+                            </>
+                          )}
+                          {!isInv && r.vida_util_meses && <span className="badge">{r.vida_util_meses} meses</span>}
+                        </div>
+                      </div>
+
+                      {open && (
+                        <div className="ext-body">
+                          <div className="meta-grid">
+                            {campos.map((c) => (
+                              <div key={c.clave} className="meta-item">
+                                <div className="k">{c.etiqueta}</div>
+                                <div className="v">{renderCell(r, c)}</div>
+                              </div>
+                            ))}
+                          </div>
+                          <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--borde)' }}>
+                            {renderActions(r)}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {edit && (
+        <FormModal
+          title={edit.id ? `Editar · ${title}` : `Nuevo registro · ${title}`}
+          fields={formFields}
+          initial={edit}
+          onSave={saveRecord}
+          onClose={() => setEdit(null)}
+        />
+      )}
+      {showConfig && (
+        <ConfigurarCeldasModal
+          ambito={ambito}
+          camposIniciales={campos}
+          onClose={() => setShowConfig(false)}
+          onSaved={(saved) => { setCampos(saved); loadRows(); }}
+        />
+      )}
+      {impExcel && (
+        <ExcelImportModal
+          tipo={ambito}
+          initialUnidadId={isInv ? (fv.unidad_id || '') : ''}
+          onClose={() => setImpExcel(false)}
+          onDone={() => { loadCampos(); loadRows(); }}
+        />
+      )}
+      {fallaItem && (
+        <NuevaFallaModal
+          initialUnidadId={fallaItem.unidad_id}
+          initialInventarioId={fallaItem.id}
+          initialCategoria={fallaItem.categoria}
+          onClose={() => setFallaItem(null)}
+        />
+      )}
+      {showTraslado && selectedRows.length > 0 && (
+        <TrasladoMasivoModal
+          selectedRows={selectedRows}
+          cajonerasSugeridas={cajonerasOpts}
+          onClose={() => setShowTraslado(false)}
+          onDone={() => { setSelectedIds(new Set()); loadRows(); }}
+        />
+      )}
+    </>
+  );
+}
+
+export function Inventario() {
+  return <InventarioBoard ambito="inventario" title="Inventario por Unidad" defaults={{ cantidad_esperada: 1, cantidad_actual: 1, estado: 'bueno' }} />;
+}
+
+export function Implementos() {
+  return <InventarioBoard ambito="implementos" title="Inventario General" defaults={{ categoria: 'herramienta' }} />;
+}

@@ -1,0 +1,24 @@
+# Dependencias
+node_modules/
+
+# Compilados
+dist/
+frontend/dist/
+
+# Base de datos local y respaldos (nunca subir a GitHub)
+backend/data/
+backend/backups/
+*.db
+*.db-shm
+*.db-wal
+
+# Variables de entorno y secretos (solo .env.example se versiona)
+.env
+.env.*
+!.env.example
+
+# Logs y archivos temporales del sistema
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
