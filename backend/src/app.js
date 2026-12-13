@@ -1323,9 +1323,9 @@ export function createApp() {
     });
   }));
 
-  // ---------- Frontend estático (producción) ----------
+  // ---------- Frontend estático (producción local / Docker; en Vercel lo sirve el CDN) ----------
   const dist = path.join(__dirname, '..', '..', 'frontend', 'dist');
-  if (fs.existsSync(dist)) {
+  if (!process.env.VERCEL && fs.existsSync(dist)) {
     app.use('/assets', express.static(path.join(dist, 'assets'), { maxAge: '1y', immutable: true }));
     app.use(express.static(dist, { index: false }));
     app.get(/^\/(?!api).*/, (req, res) => {

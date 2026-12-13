@@ -9,7 +9,8 @@ if (process.env.NODE_ENV === 'production' && (SECRET === DEFAULT_SECRET || SECRE
   throw new Error('JWT_SECRET inválido para producción. Defina una clave segura (mín. 16 caracteres) en .env');
 }
 
-export const SERVER_BOOT_ID = crypto.randomUUID();
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const SERVER_BOOT_ID = process.env.SERVER_BOOT_ID || (IS_SERVERLESS ? 'serverless' : crypto.randomUUID());
 export const SECURITY_POLICY = {
   idle_timeout_minutes: Math.max(1, Number(process.env.IDLE_TIMEOUT_MINUTES) || 15),
   session_max_hours: Math.max(1, Number(process.env.SESSION_MAX_HOURS) || 8),

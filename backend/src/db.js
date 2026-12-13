@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -104,9 +103,12 @@ if (isPostgres) {
   pgPool = new pg.Pool({
     connectionString: DATABASE_URL,
     ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false },
-    max: Number(process.env.DB_POOL_MAX) || 10,
+    max: Number(process.env.DB_POOL_MAX) || (process.env.VERCEL ? 3 : 10),
+    idleTimeoutMillis: 15000,
+    connectionTimeoutMillis: 10000,
   });
 } else {
+  const { DatabaseSync } = await import('node:sqlite');
   const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'postura.db');
   if (DB_PATH !== ':memory:') fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   sqliteDb = new DatabaseSync(DB_PATH);
@@ -371,13 +373,31 @@ CREATE TABLE IF NOT EXISTS sesiones (
 );
 `;
 
-let initialized = false;
+let initPromise = null;
 export async function initDb() {
-  if (initialized) return;
+  if (!initPromise) {
+    initPromise = runInitDb().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  return initPromise;
+}
+
+async function runInitDb() {
   if (isPostgres) {
-    const schemaPath = path.join(__dirname, '..', '..', 'supabase', 'schema.sql');
-    const sql = fs.readFileSync(schemaPath, 'utf8');
-    await db.exec(sql);
+    let schemaReady = false;
+    try {
+      await db.get('SELECT 1 AS ok FROM roles LIMIT 1');
+      schemaReady = true;
+    } catch {
+      schemaReady = false;
+    }
+    if (!schemaReady) {
+      const schemaPath = path.join(__dirname, '..', '..', 'supabase', 'schema.sql');
+      const sql = fs.readFileSync(schemaPath, 'utf8');
+      await db.exec(sql);
+    }
   } else {
     sqliteDb.exec(SQLITE_SCHEMA);
     // Migraciones idempotentes para bases SQLite existentes
@@ -395,13 +415,16 @@ export async function initDb() {
   }
 
   // Semilla idempotente de celdas configurables por defecto
-  for (const [ambito, list] of Object.entries(DEFAULT_CAMPOS)) {
-    for (let idx = 0; idx < list.length; idx++) {
-      const [clave, etiqueta, tipo, visible] = list[idx];
-      await db.run(
-        'INSERT INTO inventario_campos (ambito, clave, etiqueta, tipo, visible, orden, sistema) VALUES (?,?,?,?,?,?,1) ON CONFLICT (ambito, clave) DO NOTHING',
-        ambito, clave, etiqueta, tipo, visible, idx,
-      );
+  const camposCount = Number((await db.get('SELECT COUNT(*) AS n FROM inventario_campos'))?.n || 0);
+  if (!camposCount) {
+    for (const [ambito, list] of Object.entries(DEFAULT_CAMPOS)) {
+      for (let idx = 0; idx < list.length; idx++) {
+        const [clave, etiqueta, tipo, visible] = list[idx];
+        await db.run(
+          'INSERT INTO inventario_campos (ambito, clave, etiqueta, tipo, visible, orden, sistema) VALUES (?,?,?,?,?,?,1) ON CONFLICT (ambito, clave) DO NOTHING',
+          ambito, clave, etiqueta, tipo, visible, idx,
+        );
+      }
     }
   }
 
@@ -422,6 +445,4 @@ export async function initDb() {
       }
     }
   }
-
-  initialized = true;
 }

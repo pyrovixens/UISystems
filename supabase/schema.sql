@@ -233,14 +233,33 @@ CREATE TABLE IF NOT EXISTS sesiones (
   revocada INTEGER DEFAULT 0
 );
 
--- Índices recomendados para rendimiento operativo
+-- Índices recomendados para rendimiento operativo y claves foráneas
+CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
+CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
+CREATE INDEX IF NOT EXISTS idx_usuarios_personal ON usuarios(personal_id);
+CREATE INDEX IF NOT EXISTS idx_unidades_cuartel ON unidades(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_inventario_unidad ON inventario(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_inventario_implemento ON inventario(implemento_id);
 CREATE INDEX IF NOT EXISTS idx_inventario_ubicacion ON inventario(ubicacion);
-CREATE INDEX IF NOT EXISTS idx_fallas_unidad_estado ON fallas(unidad_id, estado);
+CREATE INDEX IF NOT EXISTS idx_dotaciones_unidad ON dotaciones(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_dotaciones_personal ON dotaciones(personal_id);
+CREATE INDEX IF NOT EXISTS idx_vestimenta_personal ON vestimenta(personal_id);
+CREATE INDEX IF NOT EXISTS idx_vestimenta_prenda ON vestimenta(prenda_id);
 CREATE INDEX IF NOT EXISTS idx_chequeos_unidad ON chequeos(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_chequeos_usuario ON chequeos(usuario_id);
+CREATE INDEX IF NOT EXISTS idx_chequeo_detalle_chequeo ON chequeo_detalle(chequeo_id);
+CREATE INDEX IF NOT EXISTS idx_chequeo_detalle_inventario ON chequeo_detalle(inventario_id);
+CREATE INDEX IF NOT EXISTS idx_fallas_unidad_estado ON fallas(unidad_id, estado);
+CREATE INDEX IF NOT EXISTS idx_fallas_inventario ON fallas(inventario_id);
+CREATE INDEX IF NOT EXISTS idx_fallas_chequeo ON fallas(chequeo_id);
+CREATE INDEX IF NOT EXISTS idx_fallas_reportado ON fallas(reportado_por);
 CREATE INDEX IF NOT EXISTS idx_revisiones_estado ON revisiones(estado);
 CREATE INDEX IF NOT EXISTS idx_revisiones_ref ON revisiones(referencia_modulo, referencia_id, estado);
+CREATE INDEX IF NOT EXISTS idx_revisiones_unidad ON revisiones(unidad_id);
+CREATE INDEX IF NOT EXISTS idx_revisiones_reportado ON revisiones(reportado_por);
+CREATE INDEX IF NOT EXISTS idx_revisiones_revisado ON revisiones(revisado_por);
 CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario ON notificaciones(usuario_id, leida);
+CREATE INDEX IF NOT EXISTS idx_notificaciones_revision ON notificaciones(revision_id);
 CREATE INDEX IF NOT EXISTS idx_sesiones_usuario ON sesiones(usuario_id);
 
 -- Seguridad Supabase: activar Row Level Security en todas las tablas para bloquear

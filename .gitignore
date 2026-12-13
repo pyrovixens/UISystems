@@ -1,9 +1,10 @@
 # Dependencias
 node_modules/
 
-# Compilados
+# Compilados y despliegue
 dist/
 frontend/dist/
+.vercel
 
 # Base de datos local y respaldos (nunca subir a GitHub)
 backend/data/
