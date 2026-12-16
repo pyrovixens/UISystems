@@ -36,9 +36,7 @@ const formatTipoPath = (tipo, sublinea) => {
 
 const formatPrendaOption = (p) => {
   const mm = [p.marca, p.modelo].filter(Boolean).join(' ');
-  const path = formatTipoPath(p.tipo, p.sublinea);
-  const head = mm ? `${p.nombre} · ${mm}` : p.nombre;
-  return path ? `${head} (${path})` : head;
+  return mm ? `${p.nombre} · ${mm}` : p.nombre;
 };
 
 // ===================== Selector expandible de Línea / Sublínea =====================
