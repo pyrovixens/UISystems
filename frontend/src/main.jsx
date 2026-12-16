@@ -58,24 +58,6 @@ const RAZON_LOGIN = {
   cerrada: { cls: 'info', msg: 'Sesión cerrada correctamente.' },
 };
 
-const LOGIN_FEATURES = [
-  {
-    icon: 'truck',
-    title: 'Unidades e Inventario',
-    desc: 'Control por cajoneras, cuadraturas y alertas preventivas en tiempo real.',
-  },
-  {
-    icon: 'layers',
-    title: 'Personal y Vestimenta',
-    desc: 'Asignación unitaria por ficha, líneas de EPP y control de vencimientos.',
-  },
-  {
-    icon: 'checkCircle',
-    title: 'Supervisión y Auditoría',
-    desc: 'Escalamientos operativos, trazabilidad completa y avisos por postura.',
-  },
-];
-
 function Login() {
   const { login, user } = useAuth();
   const nav = useNavigate();
@@ -134,61 +116,21 @@ function Login() {
       </div>
 
       <div className="login-shell">
-        <section className="login-hero" aria-label="Presentación del sistema">
-          <div className="login-pill">
-            <span className="login-status-dot" aria-hidden="true" />
-            <span>Plataforma Operativa · En Línea</span>
-          </div>
-
-          <div className="login-hero-brand">
-            <div className="login-emblem">
-              <MiningIcon size={44} />
-            </div>
-            <div>
-              <h1 className="login-title">IUP <span>Sistema</span></h1>
-              <p className="login-subtitle">Sistema de Gestión de Posturas</p>
-            </div>
-          </div>
-
-          <p className="login-lead">
-            Gestión centralizada de cuarteles, unidades, inventario por cajoneras, dotaciones y equipamiento personal con trazabilidad en vivo.
-          </p>
-
-          <div className="login-feats">
-            {LOGIN_FEATURES.map((feat, idx) => (
-              <div key={feat.title} className="login-feat" style={{ '--stagger': idx }}>
-                <span className="login-feat-ico">
-                  <Icon name={feat.icon} size={17} />
-                </span>
-                <div>
-                  <div className="login-feat-t">{feat.title}</div>
-                  <div className="login-feat-d">{feat.desc}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="login-hero-foot">
-            <Icon name="lock" size={13} />
-            <span>Acceso institucional restringido · Sesión protegida y auditada</span>
-          </div>
-        </section>
-
         <form
           className={`login-card${shaking ? ' shake' : ''}`}
           onSubmit={submit}
           autoComplete="on"
         >
-          <div className="login-card-head">
-            <div className="login-card-mobile-brand">
-              <div className="login-emblem sm"><MiningIcon size={30} /></div>
-              <div>
-                <div className="login-title sm">IUP <span>Sistema</span></div>
-                <div className="login-subtitle sm">Sistema de Gestión de Posturas</div>
-              </div>
+          <div className="login-brand-header">
+            <div className="login-pill">
+              <span className="login-status-dot" aria-hidden="true" />
+              <span>En Línea</span>
             </div>
-            <h2>Iniciar Sesión</h2>
-            <p>Ingresa tus credenciales para acceder al panel operativo.</p>
+            <div className="login-emblem">
+              <MiningIcon size={40} />
+            </div>
+            <h1 className="login-title">IUP <span>Sistema</span></h1>
+            <p className="login-subtitle">Sistema de Gestión de Posturas</p>
           </div>
 
           {razon && !err && (
@@ -264,7 +206,7 @@ function Login() {
 
           <div className="login-card-foot">
             <Icon name="lock" size={12} />
-            <span>Conexión segura · Control de inactividad activo</span>
+            <span>Conexión segura · Sesión protegida</span>
           </div>
         </form>
       </div>
