@@ -58,70 +58,216 @@ const RAZON_LOGIN = {
   cerrada: { cls: 'info', msg: 'Sesión cerrada correctamente.' },
 };
 
+const LOGIN_FEATURES = [
+  {
+    icon: 'truck',
+    title: 'Unidades e Inventario',
+    desc: 'Control por cajoneras, cuadraturas y alertas preventivas en tiempo real.',
+  },
+  {
+    icon: 'layers',
+    title: 'Personal y Vestimenta',
+    desc: 'Asignación unitaria por ficha, líneas de EPP y control de vencimientos.',
+  },
+  {
+    icon: 'checkCircle',
+    title: 'Supervisión y Auditoría',
+    desc: 'Escalamientos operativos, trazabilidad completa y avisos por postura.',
+  },
+];
+
 function Login() {
   const { login, user } = useAuth();
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
+  const stageRef = useRef(null);
   const [f, setF] = useState({ username: '', password: '' });
   const [showPw, setShowPw] = useState(false);
   const [capsOn, setCapsOn] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [shaking, setShaking] = useState(false);
   const [err, setErr] = useState('');
   if (user) return <Navigate to="/" replace />;
 
   const razon = RAZON_LOGIN[searchParams.get('razon') || ''];
   const checkCaps = (e) => { if (e.getModifierState) setCapsOn(e.getModifierState('CapsLock')); };
 
+  const onPointerMove = (e) => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * 100;
+    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    el.style.setProperty('--mx', `${x.toFixed(1)}%`);
+    el.style.setProperty('--my', `${y.toFixed(1)}%`);
+  };
+
+  const triggerError = (msg) => {
+    setErr(msg);
+    setShaking(false);
+    requestAnimationFrame(() => setShaking(true));
+    setTimeout(() => setShaking(false), 450);
+  };
+
   const submit = async (e) => {
     e.preventDefault();
-    if (!f.username.trim() || !f.password) return setErr('Ingrese usuario y contraseña.');
+    if (!f.username.trim() || !f.password) return triggerError('Ingrese usuario y contraseña.');
     setSubmitting(true); setErr('');
     try {
       await login(f.username.trim(), f.password);
       nav('/', { replace: true });
     } catch (ex) {
-      setErr(ex.message);
+      triggerError(ex.message);
       setSubmitting(false);
     }
   };
+
   return (
-    <div className="login-bg">
-      <form className="login" onSubmit={submit} autoComplete="on">
-        <div className="login-brand">
-          <MiningIcon size={46} />
-          <h1>IUP <span>Sistema</span></h1>
-        </div>
-        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Sistema de Gestión de Posturas</p>
-        {razon && !err && (
-          <div className={razon.cls === 'warn' ? 'error' : 'info-banner'} style={{ fontSize: '0.82rem' }}>{razon.msg}</div>
-        )}
-        {err && <div className="error" role="alert">{err}</div>}
-        <div className="field">
-          <label htmlFor="login-user">Usuario</label>
-          <input id="login-user" autoFocus autoComplete="username" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} />
-        </div>
-        <div className="field">
-          <label htmlFor="login-pass">Contraseña</label>
-          <div className="pw-wrap">
-            <input
-              id="login-pass"
-              type={showPw ? 'text' : 'password'}
-              autoComplete="current-password"
-              value={f.password}
-              onKeyUp={checkCaps}
-              onKeyDown={checkCaps}
-              onChange={(e) => setF({ ...f, password: e.target.value })}
-            />
-            <button type="button" className="pw-toggle" onClick={() => setShowPw((v) => !v)} title={showPw ? 'Ocultar contraseña' : 'Mostrar contraseña'} aria-label="Mostrar u ocultar contraseña">
-              <Icon name={showPw ? 'eyeOff' : 'eye'} size={16} />
-            </button>
+    <div className="login-bg" ref={stageRef} onMouseMove={onPointerMove}>
+      <div className="login-ambient" aria-hidden="true">
+        <span className="login-orb login-orb-1" />
+        <span className="login-orb login-orb-2" />
+        <span className="login-orb login-orb-3" />
+        <div className="login-grid" />
+        <div className="login-spotlight" />
+        <div className="login-beam" />
+      </div>
+
+      <div className="login-shell">
+        <section className="login-hero" aria-label="Presentación del sistema">
+          <div className="login-pill">
+            <span className="login-status-dot" aria-hidden="true" />
+            <span>Plataforma Operativa · En Línea</span>
           </div>
-          {capsOn && <div className="caps-warn"><Icon name="alert" size={14} /> Bloq Mayús (Caps Lock) activado</div>}
-        </div>
-        <button className="btn primary" disabled={submitting} style={{ width: '100%', padding: 10 }}>
-          {submitting ? 'Verificando…' : 'Ingresar'}
-        </button>
-      </form>
+
+          <div className="login-hero-brand">
+            <div className="login-emblem">
+              <MiningIcon size={44} />
+            </div>
+            <div>
+              <h1 className="login-title">IUP <span>Sistema</span></h1>
+              <p className="login-subtitle">Sistema de Gestión de Posturas</p>
+            </div>
+          </div>
+
+          <p className="login-lead">
+            Gestión centralizada de cuarteles, unidades, inventario por cajoneras, dotaciones y equipamiento personal con trazabilidad en vivo.
+          </p>
+
+          <div className="login-feats">
+            {LOGIN_FEATURES.map((feat, idx) => (
+              <div key={feat.title} className="login-feat" style={{ '--stagger': idx }}>
+                <span className="login-feat-ico">
+                  <Icon name={feat.icon} size={17} />
+                </span>
+                <div>
+                  <div className="login-feat-t">{feat.title}</div>
+                  <div className="login-feat-d">{feat.desc}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="login-hero-foot">
+            <Icon name="lock" size={13} />
+            <span>Acceso institucional restringido · Sesión protegida y auditada</span>
+          </div>
+        </section>
+
+        <form
+          className={`login-card${shaking ? ' shake' : ''}`}
+          onSubmit={submit}
+          autoComplete="on"
+        >
+          <div className="login-card-head">
+            <div className="login-card-mobile-brand">
+              <div className="login-emblem sm"><MiningIcon size={30} /></div>
+              <div>
+                <div className="login-title sm">IUP <span>Sistema</span></div>
+                <div className="login-subtitle sm">Sistema de Gestión de Posturas</div>
+              </div>
+            </div>
+            <h2>Iniciar Sesión</h2>
+            <p>Ingresa tus credenciales para acceder al panel operativo.</p>
+          </div>
+
+          {razon && !err && (
+            <div className={`login-alert ${razon.cls}`}>
+              <Icon name={razon.cls === 'warn' ? 'clock' : 'info'} size={15} />
+              <span>{razon.msg}</span>
+            </div>
+          )}
+          {err && (
+            <div className="login-alert err" role="alert">
+              <Icon name="alert" size={15} />
+              <span>{err}</span>
+            </div>
+          )}
+
+          <div className="login-field">
+            <label htmlFor="login-user">Usuario</label>
+            <div className="login-input-wrap">
+              <span className="login-input-ico"><Icon name="user" size={15} /></span>
+              <input
+                id="login-user"
+                autoFocus
+                autoComplete="username"
+                placeholder="Nombre de usuario"
+                value={f.username}
+                onChange={(e) => setF({ ...f, username: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div className="login-field">
+            <label htmlFor="login-pass">Contraseña</label>
+            <div className="login-input-wrap">
+              <span className="login-input-ico"><Icon name="lock" size={15} /></span>
+              <input
+                id="login-pass"
+                type={showPw ? 'text' : 'password'}
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={f.password}
+                onKeyUp={checkCaps}
+                onKeyDown={checkCaps}
+                onChange={(e) => setF({ ...f, password: e.target.value })}
+              />
+              <button
+                type="button"
+                className="login-pw-toggle"
+                onClick={() => setShowPw((v) => !v)}
+                title={showPw ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                aria-label="Mostrar u ocultar contraseña"
+              >
+                <Icon name={showPw ? 'eyeOff' : 'eye'} size={16} />
+              </button>
+            </div>
+            {capsOn && (
+              <div className="login-caps">
+                <Icon name="alert" size={13} />
+                <span>Bloq Mayús (Caps Lock) activado</span>
+              </div>
+            )}
+          </div>
+
+          <button className="login-submit" disabled={submitting}>
+            {submitting ? (
+              <>
+                <span className="login-spinner" aria-hidden="true" />
+                <span>Verificando acceso…</span>
+              </>
+            ) : (
+              <span>Ingresar al Sistema</span>
+            )}
+          </button>
+
+          <div className="login-card-foot">
+            <Icon name="lock" size={12} />
+            <span>Conexión segura · Control de inactividad activo</span>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
