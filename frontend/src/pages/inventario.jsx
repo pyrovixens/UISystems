@@ -492,7 +492,7 @@ function InventarioBoard({ ambito, title, defaults }) {
       { name: 'cantidad_actual', label: labelOf('cantidad_actual', 'Actual'), type: 'number' },
       { name: 'estado', label: labelOf('estado', 'Estado'), options: ESTADOS_ITEM, type: 'select' },
       { name: 'numero_serie', label: labelOf('numero_serie', 'Serie') },
-      { name: 'fecha_vencimiento', label: labelOf('fecha_vencimiento', 'Vence'), type: 'date' },
+      { name: 'fecha_vencimiento', label: labelOf('fecha_vencimiento', 'Vence'), type: 'date', allowNoAplica: true },
       { name: 'ubicacion', label: labelOf('ubicacion', 'Ubicación') },
     ] : [
       { name: 'codigo', label: labelOf('codigo', 'Código') },
@@ -561,6 +561,7 @@ function InventarioBoard({ ambito, title, defaults }) {
       return <b style={{ color: r.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{r.diferencia > 0 ? '+' : ''}{r.diferencia}</b>;
     }
     if (isInv && c.clave === 'estado') return <Badge v={r.estado} />;
+    if (isInv && c.clave === 'fecha_vencimiento' && !v) return <span className="muted">No aplica</span>;
     if (c.clave === 'implemento' || c.clave === 'nombre') return <b>{v || '-'}</b>;
     return formatPlainVal(v, c);
   };

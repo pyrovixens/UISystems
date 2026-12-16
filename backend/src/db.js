@@ -25,6 +25,13 @@ export const RAMAS = [
 ];
 export const ALL_RAMAS = RAMAS.map((r) => r.id);
 
+export const DEFAULT_PRENDA_TIPOS = [
+  { nombre: 'EPP', sublineas: ['Casco', 'Guantes', 'Protección ocular', 'Protección respiratoria', 'Protección auditiva', 'Arnés'] },
+  { nombre: 'Calzado', sublineas: ['Botas estructurales', 'Botas forestales', 'Botín de seguridad', 'Zapato de cuartel'] },
+  { nombre: 'Estructural', sublineas: ['Chaqueta estructural', 'Pantalón estructural', 'Esclavina'] },
+  { nombre: 'Uniforme', sublineas: ['Polera', 'Pantalón de faena', 'Parka', 'Camisa'] },
+];
+
 export const DEFAULT_CAMPOS = {
   inventario: [
     ['unidad', 'Unidad', 'text', 1],
@@ -106,6 +113,12 @@ if (isPostgres) {
     max: Number(process.env.DB_POOL_MAX) || (process.env.VERCEL ? 3 : 10),
     idleTimeoutMillis: 15000,
     connectionTimeoutMillis: 10000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
+  });
+  // Evita que la caída de una conexión inactiva (ej. suspensión del equipo o reciclaje del pooler) cierre el proceso
+  pgPool.on('error', (err) => {
+    console.error('[pg-pool] conexión inactiva cerrada:', err.code || err.message);
   });
 } else {
   const { DatabaseSync } = await import('node:sqlite');
@@ -278,9 +291,15 @@ CREATE TABLE IF NOT EXISTS dotaciones (
   estado_faena TEXT DEFAULT 'En turno',
   fecha_inicio TEXT, fecha_fin TEXT
 );
+CREATE TABLE IF NOT EXISTS prenda_tipos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  nombre TEXT NOT NULL,
+  parent_id INTEGER REFERENCES prenda_tipos(id) ON DELETE CASCADE,
+  orden INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS prendas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  nombre TEXT NOT NULL, tipo TEXT, descripcion TEXT, vida_util_meses INTEGER
+  nombre TEXT NOT NULL, tipo TEXT, sublinea TEXT, descripcion TEXT, vida_util_meses INTEGER
 );
 CREATE TABLE IF NOT EXISTS vestimenta (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -397,6 +416,8 @@ async function runInitDb() {
       await db.get('SELECT acceso_global FROM roles LIMIT 1');
       await db.get('SELECT cuartel_id FROM usuarios LIMIT 1');
       await db.get('SELECT estado_faena, clave, cuartel_id FROM dotaciones LIMIT 1');
+      await db.get('SELECT sublinea FROM prendas LIMIT 1');
+      await db.get('SELECT id FROM prenda_tipos LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -413,6 +434,10 @@ async function runInitDb() {
       await db.exec('ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS clave TEXT;');
       await db.exec("ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS estado_faena TEXT DEFAULT 'En turno';");
       await db.exec('CREATE INDEX IF NOT EXISTS idx_dotaciones_cuartel ON dotaciones(cuartel_id);');
+      await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS sublinea TEXT;');
+      await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
+      await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
+      await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
       await db.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1);`);
     }
   } else {
@@ -438,8 +463,33 @@ async function runInitDb() {
     addCol('dotaciones', 'cuartel_id', 'INTEGER REFERENCES cuarteles(id) ON DELETE SET NULL');
     addCol('dotaciones', 'clave', 'TEXT');
     addCol('dotaciones', 'estado_faena', "TEXT DEFAULT 'En turno'");
+    addCol('prendas', 'sublinea', 'TEXT');
     if (addedGlobal) {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
+    }
+  }
+
+  // Semilla idempotente de líneas y sublíneas del catálogo de prendas
+  const prendaTiposCount = Number((await db.get('SELECT COUNT(*) AS n FROM prenda_tipos'))?.n || 0);
+  if (!prendaTiposCount) {
+    let ordenLinea = 0;
+    const insertedLineas = new Map();
+    for (const ln of DEFAULT_PRENDA_TIPOS) {
+      const lid = Number((await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', ln.nombre, null, ordenLinea++)).lastInsertRowid);
+      insertedLineas.set(ln.nombre.toLowerCase(), lid);
+      let ordenSub = 0;
+      for (const sub of ln.sublineas) {
+        await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', sub, lid, ordenSub++);
+      }
+    }
+    // Importa automáticamente tipos ya existentes en prendas que no estén en la semilla base
+    const existentes = await db.all("SELECT DISTINCT tipo FROM prendas WHERE tipo IS NOT NULL AND TRIM(tipo) != ''");
+    for (const row of existentes) {
+      const t = String(row.tipo).trim();
+      if (!insertedLineas.has(t.toLowerCase())) {
+        const lid = Number((await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', t, null, ordenLinea++)).lastInsertRowid);
+        insertedLineas.set(t.toLowerCase(), lid);
+      }
     }
   }
 

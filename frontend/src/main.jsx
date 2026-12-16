@@ -6,7 +6,8 @@ import { AuthProvider, useAuth } from './auth.jsx';
 import { ThemeProvider, useTheme, PersonalizarModal } from './theme.jsx';
 import { UiProvider, Badge, Modal } from './components/ui.jsx';
 import { api, notifyRevisionesChanged } from './api.js';
-import { Cuarteles, Unidades, Personal, Dotaciones, Prendas, Vestimenta, Reglas } from './pages/crud.jsx';
+import { Cuarteles, Unidades, Dotaciones, Reglas } from './pages/crud.jsx';
+import { Personal, Prendas, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
 import { Inventario, Implementos } from './pages/inventario.jsx';
 import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
 import { UnidadFicha } from './pages/ficha.jsx';
@@ -321,6 +322,7 @@ function Layout() {
             {visibleRoutes.map(([to, , , C]) => <Route key={to} path={to} element={<C />} />)}
             {!hasRoot && <Route path="/" element={<Navigate to={firstRoute} replace />} />}
             {visible('unidades') && <Route path="/unidades/:id" element={<UnidadFicha />} />}
+            {visible('personal') && <Route path="/personal/:id" element={<PersonalFicha />} />}
             <Route path="/perfil" element={<Perfil />} />
             <Route path="*" element={<p>Página no encontrada o sin permiso.</p>} />
           </Routes>

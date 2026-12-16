@@ -21,7 +21,7 @@ if (!fs.existsSync(SQLITE_PATH)) {
 // Orden respetando llaves foráneas
 const TABLES = [
   'roles', 'permisos', 'cuarteles', 'personal', 'usuarios', 'unidades',
-  'implementos', 'inventario', 'dotaciones', 'prendas', 'vestimenta',
+  'implementos', 'inventario', 'dotaciones', 'prenda_tipos', 'prendas', 'vestimenta',
   'chequeos', 'chequeo_detalle', 'reglas_medidas', 'fallas', 'auditoria',
   'revisiones', 'notificaciones', 'inventario_campos',
 ];

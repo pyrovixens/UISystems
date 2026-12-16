@@ -102,7 +102,7 @@ export function Inventario() {
         { name: 'implemento_id', label: 'Implemento', required: true, optionsFrom: { resource: 'implementos', label: (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}` } },
         { name: 'cantidad_esperada', label: 'Cantidad esperada', type: 'number' }, { name: 'cantidad_actual', label: 'Cantidad actual', type: 'number' },
         { name: 'estado', label: 'Estado', options: ESTADOS_ITEM, type: 'select' }, { name: 'numero_serie', label: 'N° serie' },
-        { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date' }, { name: 'ubicacion', label: 'Ubicación en unidad' }]} />
+        { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date', allowNoAplica: true }, { name: 'ubicacion', label: 'Ubicación en unidad' }]} />
     {fallaItem && (
       <NuevaFallaModal
         initialUnidadId={fallaItem.unidad_id}
@@ -122,18 +122,7 @@ export function Inventario() {
   </>;
 }
 
-export function Personal() {
-  const { can } = useAuth();
-  return <CrudPage resource="personal" title="Personal" defaults={{ activo: 1 }}
-    filters={[{ name: 'cuartel_id', label: 'Cuartel', optionsFrom: { resource: 'cuarteles' } }]}
-    columns={[{ key: 'rut', label: 'RUT' }, { key: 'nombre', label: 'Nombre', render: nombrePersona }, { key: 'rango', label: 'Rango' },
-      { key: 'cargo', label: 'Cargo' }, { key: 'cuartel', label: 'Cuartel' }, { key: 'telefono', label: 'Teléfono' },
-      { key: 'activo', label: 'Activo', render: (r) => (r.activo ? 'Sí' : 'No') }]}
-    rowActions={(r) => can('reportes') && <button className="btn sm" title="PDF vestimenta" onClick={() => openPdf(`/vestimenta/${r.id}`)}>PDF vest.</button>}
-    fields={[{ name: 'rut', label: 'RUT' }, { name: 'nombre', label: 'Nombre', required: true }, { name: 'apellido', label: 'Apellido' },
-      { name: 'rango', label: 'Rango' }, { name: 'cargo', label: 'Cargo' }, { name: 'cuartel_id', label: 'Cuartel', optionsFrom: { resource: 'cuarteles' } },
-      { name: 'telefono', label: 'Teléfono' }, { name: 'email', label: 'Email', type: 'email' }, { name: 'activo', label: 'Activo', type: 'checkbox' }]} />;
-}
+export { Personal, Prendas, Vestimenta, PersonalFicha } from './prendas.jsx';
 
 const ESTADOS_FAENA = ['En turno', 'Fuera de Faena', 'Vacaciones', 'Licencia'];
 const TURNOS_OPT = ['Turno A', 'Turno B'];
@@ -182,26 +171,6 @@ export function Dotaciones() {
       { name: 'cuartel_id', label: 'Cuartel', emptyLabel: '— S/N —', optionsFrom: { resource: 'cuarteles' } },
       ...(canEstadoFaena ? [{ name: 'estado_faena', label: 'Estado', type: 'select', options: ESTADOS_FAENA }] : []),
     ]} />;
-}
-
-export function Prendas() {
-  return <CrudPage resource="prendas" title="Catálogo de Prendas"
-    columns={[{ key: 'nombre', label: 'Nombre' }, { key: 'tipo', label: 'Tipo' }, { key: 'vida_util_meses', label: 'Vida útil (meses)' }, { key: 'descripcion', label: 'Descripción' }]}
-    fields={[{ name: 'nombre', label: 'Nombre', required: true }, { name: 'tipo', label: 'Tipo' },
-      { name: 'vida_util_meses', label: 'Vida útil (meses)', type: 'number' }, { name: 'descripcion', label: 'Descripción', type: 'textarea' }]} />;
-}
-
-export function Vestimenta() {
-  return <CrudPage resource="vestimenta" title="Vestimenta del Personal" defaults={{ cantidad: 1, estado: 'bueno' }}
-    filters={[{ name: 'personal_id', label: 'Personal', optionsFrom: { resource: 'personal', label: nombrePersona } }]}
-    columns={[{ key: 'persona', label: 'Personal' }, { key: 'prenda', label: 'Prenda' }, { key: 'talla', label: 'Talla' },
-      { key: 'cantidad', label: 'Cant.' }, { key: 'fecha_entrega', label: 'Entrega' }, { key: 'fecha_vencimiento', label: 'Vence' },
-      { key: 'estado', label: 'Estado', render: (r) => <Badge v={r.estado} /> }]}
-    fields={[{ name: 'personal_id', label: 'Personal', required: true, optionsFrom: { resource: 'personal', label: nombrePersona } },
-      { name: 'prenda_id', label: 'Prenda', required: true, optionsFrom: { resource: 'prendas' } },
-      { name: 'talla', label: 'Talla' }, { name: 'cantidad', label: 'Cantidad', type: 'number' },
-      { name: 'fecha_entrega', label: 'Fecha entrega', type: 'date' }, { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date' },
-      { name: 'estado', label: 'Estado', type: 'select', options: ESTADOS_ITEM }]} />;
 }
 
 export function Reglas() {

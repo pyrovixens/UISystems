@@ -1,0 +1,1640 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { api, openPdf } from '../api.js';
+import { Badge, FormModal, Modal, SearchInput, SearchSelect, useOptions, useUi } from '../components/ui.jsx';
+import { useAuth } from '../auth.jsx';
+
+const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
+const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
+const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+const todayIso = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+const addMonthsIso = (isoDate, months) => {
+  if (!isoDate || !months || Number(months) <= 0) return '';
+  const parts = String(isoDate).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return '';
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  d.setMonth(d.getMonth() + Number(months));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+const formatTipoPath = (tipo, sublinea) => {
+  if (tipo && sublinea) return `${tipo} › ${sublinea}`;
+  return tipo || sublinea || '';
+};
+
+// ===================== Selector expandible de Línea / Sublínea =====================
+export function TipoPrendaTreeSelect({
+  lineas = [],
+  tipo = '',
+  sublinea = '',
+  onChange,
+  placeholder = 'Seleccionar línea o sublínea…',
+  emptyLabel = '— Sin tipo asignado —',
+  onManage = null,
+  canManage = false,
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(() => new Set());
+  const wrapRef = useRef(null);
+  const searchRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (open) {
+      // Auto-expandir la línea actualmente seleccionada al abrir
+      if (tipo) {
+        const ln = lineas.find((l) => normText(l.nombre) === normText(tipo));
+        if (ln) setExpanded((prev) => new Set(prev).add(ln.id));
+      }
+      setTimeout(() => searchRef.current?.focus(), 20);
+    } else {
+      setQuery('');
+    }
+  }, [open, tipo, lineas]);
+
+  const toggleExpand = (id, e) => {
+    e.stopPropagation();
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const qNorm = normText(query);
+  const visibleLineas = useMemo(() => {
+    if (!qNorm) return lineas;
+    return lineas
+      .map((ln) => {
+        const lineMatch = normText(ln.nombre).includes(qNorm);
+        const matchingSubs = (ln.sublineas || []).filter((s) => normText(s.nombre).includes(qNorm));
+        if (lineMatch) return ln;
+        if (matchingSubs.length) return { ...ln, sublineas: matchingSubs };
+        return null;
+      })
+      .filter(Boolean);
+  }, [lineas, qNorm]);
+
+  const choose = (nextTipo, nextSub = '') => {
+    onChange({ tipo: nextTipo, sublinea: nextSub });
+    setOpen(false);
+  };
+
+  const label = formatTipoPath(tipo, sublinea);
+
+  return (
+    <div className="tree-select" ref={wrapRef}>
+      <button
+        type="button"
+        className={`tree-trigger${open ? ' open' : ''}${!label ? ' placeholder' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        <span className="tree-trigger-text">{label || placeholder}</span>
+        <span className="tree-trigger-actions">
+          {label && (
+            <span
+              role="button"
+              tabIndex={-1}
+              className="tree-clear"
+              title="Limpiar tipo"
+              onClick={(e) => { e.stopPropagation(); choose('', ''); }}
+            >
+              ×
+            </span>
+          )}
+          <span className="tree-caret">{open ? '▴' : '▾'}</span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="tree-menu" role="listbox">
+          <div className="tree-search">
+            <input
+              ref={searchRef}
+              type="text"
+              placeholder="Buscar línea o sublínea…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="tree-list">
+            <button
+              type="button"
+              className={`tree-node-btn muted${!tipo && !sublinea ? ' active' : ''}`}
+              onClick={() => choose('', '')}
+            >
+              {emptyLabel}
+            </button>
+
+            {visibleLineas.map((ln) => {
+              const subs = ln.sublineas || [];
+              const hasSubs = subs.length > 0;
+              const isOpen = !!qNorm || expanded.has(ln.id);
+              const lineSelected = normText(tipo) === normText(ln.nombre) && !sublinea;
+              return (
+                <div key={ln.id} className="tree-group">
+                  <div className={`tree-line-row${lineSelected ? ' active' : ''}`}>
+                    <button
+                      type="button"
+                      className={`tree-exp-btn${hasSubs ? '' : ' empty'}`}
+                      onClick={(e) => hasSubs && toggleExpand(ln.id, e)}
+                      aria-label={isOpen ? `Contraer ${ln.nombre}` : `Expandir ${ln.nombre}`}
+                      title={hasSubs ? (isOpen ? 'Contraer sublíneas' : 'Expandir sublíneas') : 'Sin sublíneas'}
+                    >
+                      {hasSubs ? (isOpen ? '▾' : '▸') : '•'}
+                    </button>
+                    <button
+                      type="button"
+                      className="tree-line-pick"
+                      onClick={() => choose(ln.nombre, '')}
+                    >
+                      <span>{ln.nombre}</span>
+                      {hasSubs && <span className="tree-count">{subs.length}</span>}
+                    </button>
+                  </div>
+
+                  {hasSubs && isOpen && (
+                    <div className="tree-subs">
+                      {subs.map((sub) => {
+                        const subSelected = normText(tipo) === normText(ln.nombre) && normText(sublinea) === normText(sub.nombre);
+                        return (
+                          <button
+                            key={sub.id}
+                            type="button"
+                            className={`tree-sub-btn${subSelected ? ' active' : ''}`}
+                            onClick={() => choose(ln.nombre, sub.nombre)}
+                          >
+                            <span className="tree-branch">└</span>
+                            <span>{sub.nombre}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {!visibleLineas.length && (
+              <div className="combo-empty">Sin coincidencias para "{query}"</div>
+            )}
+          </div>
+          {canManage && onManage && (
+            <div className="tree-foot">
+              <button
+                type="button"
+                className="btn sm"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={() => { setOpen(false); onManage(); }}
+              >
+                📂 Gestionar líneas y sublíneas
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===================== Gestor de Líneas y Sublíneas =====================
+export function GestionTiposPrendaModal({ onClose, onChanged }) {
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [lineas, setLineas] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [expanded, setExpanded] = useState(() => new Set());
+  const [newLinea, setNewLinea] = useState('');
+  const [newSubByLine, setNewSubByLine] = useState({});
+  const [editing, setEditing] = useState(null); // { id, nombre }
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const canWrite = can('prendas', 'escribir');
+  const canMod = can('prendas', 'modificar');
+  const canDel = can('prendas', 'borrar');
+
+  const load = useCallback(async (expandAllOnFirst = false) => {
+    try {
+      const r = await api('/prendas/tipos');
+      const list = r.lineas || [];
+      setLineas(list);
+      if (expandAllOnFirst) setExpanded(new Set(list.map((l) => l.id)));
+      setErr('');
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(true); }, [load]);
+
+  const toggle = (id) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const addLinea = async (e) => {
+    e.preventDefault();
+    const nombre = newLinea.trim();
+    if (!nombre) return;
+    setBusy(true); setErr('');
+    try {
+      const created = await api('/prendas/tipos', { method: 'POST', body: { nombre } });
+      setNewLinea('');
+      setExpanded((prev) => new Set(prev).add(created.id));
+      toast.success(`Línea "${nombre}" creada`);
+      await load(false);
+      onChanged?.();
+    } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
+  };
+
+  const addSublinea = async (lineaId, lineaNombre) => {
+    const nombre = (newSubByLine[lineaId] || '').trim();
+    if (!nombre) return;
+    setBusy(true); setErr('');
+    try {
+      await api('/prendas/tipos', { method: 'POST', body: { nombre, parent_id: lineaId } });
+      setNewSubByLine((prev) => ({ ...prev, [lineaId]: '' }));
+      setExpanded((prev) => new Set(prev).add(lineaId));
+      toast.success(`Sublínea "${nombre}" agregada en ${lineaNombre}`);
+      await load(false);
+      onChanged?.();
+    } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
+  };
+
+  const saveRename = async (id) => {
+    const nombre = (editing?.nombre || '').trim();
+    if (!nombre) return;
+    setBusy(true); setErr('');
+    try {
+      await api(`/prendas/tipos/${id}`, { method: 'PUT', body: { nombre } });
+      setEditing(null);
+      toast.success('Nombre actualizado');
+      await load(false);
+      onChanged?.();
+    } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
+  };
+
+  const remove = async (item, isLinea) => {
+    const msg = isLinea
+      ? `¿Eliminar la línea "${item.nombre}" y todas sus sublíneas? Las prendas existentes conservarán su texto actual.`
+      : `¿Eliminar la sublínea "${item.nombre}"?`;
+    if (!(await confirm(msg, { confirmText: 'Eliminar' }))) return;
+    setBusy(true); setErr('');
+    try {
+      await api(`/prendas/tipos/${item.id}`, { method: 'DELETE' });
+      toast.success(isLinea ? 'Línea eliminada' : 'Sublínea eliminada');
+      await load(false);
+      onChanged?.();
+    } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
+  };
+
+  return (
+    <Modal
+      title="Líneas y sublíneas de prendas"
+      large
+      onClose={onClose}
+      footer={<button type="button" className="btn primary" onClick={onClose}>Listo</button>}
+    >
+      <p className="muted" style={{ marginTop: 0, fontSize: '0.84rem' }}>
+        Organiza el catálogo de prendas en <b>líneas principales</b> (ej. Calzado, EPP, Estructural, Uniforme) y sus <b>sublíneas</b> expandibles.
+      </p>
+      {err && <div className="error">{err}</div>}
+
+      {canWrite && (
+        <form onSubmit={addLinea} className="tipo-add-row">
+          <input
+            placeholder="Nueva línea principal (ej: EPP, Calzado, Rescate, Forestal…)"
+            value={newLinea}
+            onChange={(e) => setNewLinea(e.target.value)}
+            disabled={busy}
+          />
+          <button className="btn primary" disabled={busy || !newLinea.trim()}>+ Agregar línea</button>
+        </form>
+      )}
+
+      {lineas.length > 0 && (
+        <div className="actions" style={{ marginBottom: 8, justifyContent: 'flex-end' }}>
+          <button type="button" className="btn sm" onClick={() => setExpanded(new Set(lineas.map((l) => l.id)))}>Expandir todo</button>
+          <button type="button" className="btn sm" onClick={() => setExpanded(new Set())}>Contraer todo</button>
+        </div>
+      )}
+
+      {loading ? <p className="muted">Cargando líneas…</p> : (
+        <div className="tipo-tree-mgr">
+          {!lineas.length && <p className="muted" style={{ textAlign: 'center', margin: '1rem 0' }}>Aún no hay líneas configuradas. Agrega la primera arriba.</p>}
+          {lineas.map((ln) => {
+            const isOpen = expanded.has(ln.id);
+            const subs = ln.sublineas || [];
+            const isEditingLine = editing?.id === ln.id;
+            return (
+              <div key={ln.id} className="tipo-mgr-card">
+                <div className="tipo-mgr-head">
+                  <button
+                    type="button"
+                    className="tree-exp-btn"
+                    onClick={() => toggle(ln.id)}
+                    aria-label={isOpen ? 'Contraer' : 'Expandir'}
+                  >
+                    {isOpen ? '▾' : '▸'}
+                  </button>
+
+                  {isEditingLine ? (
+                    <div className="tipo-edit-inline">
+                      <input
+                        autoFocus
+                        value={editing.nombre}
+                        onChange={(e) => setEditing({ ...editing, nombre: e.target.value })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { e.preventDefault(); saveRename(ln.id); }
+                          if (e.key === 'Escape') setEditing(null);
+                        }}
+                      />
+                      <button type="button" className="btn sm primary" disabled={busy} onClick={() => saveRename(ln.id)}>Guardar</button>
+                      <button type="button" className="btn sm" onClick={() => setEditing(null)}>Cancelar</button>
+                    </div>
+                  ) : (
+                    <>
+                      <button type="button" className="tipo-mgr-title" onClick={() => toggle(ln.id)}>
+                        <b>{ln.nombre}</b>
+                        <span className="tree-count">{subs.length} sublínea{subs.length === 1 ? '' : 's'}</span>
+                      </button>
+                      <div className="actions">
+                        {canMod && <button type="button" className="btn sm" onClick={() => setEditing({ id: ln.id, nombre: ln.nombre })}>Renombrar</button>}
+                        {canDel && <button type="button" className="btn sm danger" onClick={() => remove(ln, true)}>× Borrar</button>}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {isOpen && (
+                  <div className="tipo-mgr-body">
+                    {subs.map((sub) => {
+                      const isEditingSub = editing?.id === sub.id;
+                      return (
+                        <div key={sub.id} className="tipo-sub-row">
+                          <span className="tree-branch">└</span>
+                          {isEditingSub ? (
+                            <div className="tipo-edit-inline">
+                              <input
+                                autoFocus
+                                value={editing.nombre}
+                                onChange={(e) => setEditing({ ...editing, nombre: e.target.value })}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') { e.preventDefault(); saveRename(sub.id); }
+                                  if (e.key === 'Escape') setEditing(null);
+                                }}
+                              />
+                              <button type="button" className="btn sm primary" disabled={busy} onClick={() => saveRename(sub.id)}>Guardar</button>
+                              <button type="button" className="btn sm" onClick={() => setEditing(null)}>Cancelar</button>
+                            </div>
+                          ) : (
+                            <>
+                              <span style={{ flex: 1 }}>{sub.nombre}</span>
+                              <div className="actions">
+                                {canMod && <button type="button" className="btn sm" onClick={() => setEditing({ id: sub.id, nombre: sub.nombre })}>Renombrar</button>}
+                                {canDel && <button type="button" className="btn sm danger" onClick={() => remove(sub, false)}>×</button>}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {!subs.length && <div className="muted" style={{ fontSize: '0.78rem', padding: '0.2rem 0 0.35rem 1.2rem' }}>Sin sublíneas todavía.</div>}
+                    {canWrite && (
+                      <div className="tipo-sub-add">
+                        <input
+                          placeholder={`Agregar sublínea en ${ln.nombre}…`}
+                          value={newSubByLine[ln.id] || ''}
+                          onChange={(e) => setNewSubByLine((prev) => ({ ...prev, [ln.id]: e.target.value }))}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSublinea(ln.id, ln.nombre); } }}
+                          disabled={busy}
+                        />
+                        <button
+                          type="button"
+                          className="btn sm"
+                          disabled={busy || !(newSubByLine[ln.id] || '').trim()}
+                          onClick={() => addSublinea(ln.id, ln.nombre)}
+                        >
+                          + Sublínea
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ===================== Modal Crear / Editar Prenda =====================
+function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canManageTipos }) {
+  const [data, setData] = useState(() => ({
+    nombre: '',
+    tipo: '',
+    sublinea: '',
+    vida_util_meses: '',
+    descripcion: '',
+    ...initial,
+  }));
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!String(data.nombre || '').trim()) return setErr('Ingrese el nombre de la prenda.');
+    setSaving(true); setErr('');
+    try {
+      await onSave({
+        nombre: String(data.nombre).trim(),
+        tipo: data.tipo || null,
+        sublinea: data.sublinea || null,
+        vida_util_meses: data.vida_util_meses === '' || data.vida_util_meses == null ? null : Number(data.vida_util_meses),
+        descripcion: data.descripcion || null,
+      });
+      onClose();
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={initial?.id ? 'Editar prenda' : 'Nueva prenda · Catálogo'} onClose={onClose}>
+      <form onSubmit={submit}>
+        {err && <div className="error">{err}</div>}
+        <div className="form-grid">
+          <div>
+            <label>Nombre *</label>
+            <input
+              required
+              autoFocus
+              value={data.nombre ?? ''}
+              placeholder="Ej: Botas estructurales cuero"
+              onChange={(e) => setData((d) => ({ ...d, nombre: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label>Tipo (Línea / Sublínea)</label>
+            <TipoPrendaTreeSelect
+              lineas={lineas}
+              tipo={data.tipo || ''}
+              sublinea={data.sublinea || ''}
+              onChange={({ tipo, sublinea }) => setData((d) => ({ ...d, tipo, sublinea }))}
+              onManage={onManageTipos}
+              canManage={canManageTipos}
+            />
+          </div>
+          <div>
+            <label>Vida útil (meses)</label>
+            <input
+              type="number"
+              min="1"
+              placeholder="Ej: 36 (vacío si no aplica)"
+              value={data.vida_util_meses ?? ''}
+              onChange={(e) => setData((d) => ({ ...d, vida_util_meses: e.target.value }))}
+            />
+          </div>
+          <div className="full">
+            <label>Descripción</label>
+            <textarea
+              value={data.descripcion ?? ''}
+              placeholder="Especificaciones, norma técnica u observaciones…"
+              onChange={(e) => setData((d) => ({ ...d, descripcion: e.target.value }))}
+            />
+          </div>
+        </div>
+        <div className="foot">
+          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ===================== Modal Entrega Múltiple (Unitaria por Ficha) =====================
+export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = [], onClose, onDone }) {
+  const { toast } = useUi();
+  const [prendas, setPrendas] = useState([]);
+  const [lineas, setLineas] = useState([]);
+  const [personal, setPersonal] = useState([]);
+  const [cuarteles, setCuarteles] = useState([]);
+
+  const [tipoFiltro, setTipoFiltro] = useState({ tipo: '', sublinea: '' });
+  const [prendaId, setPrendaId] = useState(initialPrendaId ? String(initialPrendaId) : '');
+  const [tallaDefault, setTallaDefault] = useState('');
+  const [cantidad, setCantidad] = useState(1);
+  const [fechaEntrega, setFechaEntrega] = useState(todayIso);
+  const [fechaVenc, setFechaVenc] = useState('');
+  const [noAplicaVenc, setNoAplicaVenc] = useState(false);
+  const [vencTouched, setVencTouched] = useState(false);
+  const [estado, setEstado] = useState('bueno');
+
+  const [qPers, setQPers] = useState('');
+  const [cuartelId, setCuartelId] = useState('');
+  const [soloActivos, setSoloActivos] = useState(true);
+  const [selectedIds, setSelectedIds] = useState(() => new Set((initialPersonalIds || []).map(Number).filter(Boolean)));
+  const [tallaPorPersona, setTallaPorPersona] = useState({});
+
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api('/prendas').then(setPrendas).catch(() => {});
+    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+    api('/personal').then(setPersonal).catch(() => {});
+    api('/cuarteles').then(setCuarteles).catch(() => {});
+  }, []);
+
+  const prendaSel = useMemo(
+    () => prendas.find((p) => String(p.id) === String(prendaId)) || null,
+    [prendas, prendaId],
+  );
+
+  // Calcula fecha de vencimiento sugerida según vida útil de la prenda (o marca "No aplica" si no tiene vida útil)
+  useEffect(() => {
+    if (vencTouched) return;
+    if (!prendaSel) {
+      setFechaVenc('');
+      setNoAplicaVenc(false);
+      return;
+    }
+    if (prendaSel.vida_util_meses && fechaEntrega) {
+      setNoAplicaVenc(false);
+      setFechaVenc(addMonthsIso(fechaEntrega, prendaSel.vida_util_meses));
+    } else if (!prendaSel.vida_util_meses) {
+      setFechaVenc('');
+      setNoAplicaVenc(true);
+    }
+  }, [prendaSel, fechaEntrega, vencTouched]);
+
+  const prendasFiltradas = useMemo(() => prendas.filter((p) => {
+    if (tipoFiltro.tipo && normText(p.tipo) !== normText(tipoFiltro.tipo)) return false;
+    if (tipoFiltro.sublinea && normText(p.sublinea) !== normText(tipoFiltro.sublinea)) return false;
+    return true;
+  }), [prendas, tipoFiltro]);
+
+  const prendaOpts = useMemo(() => prendasFiltradas.map((p) => {
+    const path = formatTipoPath(p.tipo, p.sublinea);
+    return { value: String(p.id), label: path ? `${p.nombre} (${path})` : p.nombre };
+  }), [prendasFiltradas]);
+
+  const visiblePersonal = useMemo(() => {
+    const qn = normText(qPers);
+    return personal.filter((p) => {
+      if (soloActivos && !p.activo) return false;
+      if (cuartelId && String(p.cuartel_id || '') !== String(cuartelId)) return false;
+      if (qn) {
+        const hay = normText(`${p.nombre || ''} ${p.apellido || ''} ${p.rut || ''} ${p.cargo || ''} ${p.rango || ''} ${p.cuartel || ''}`);
+        if (!hay.includes(qn)) return false;
+      }
+      return true;
+    });
+  }, [personal, qPers, cuartelId, soloActivos]);
+
+  const togglePersona = (id) => {
+    const nid = Number(id);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nid)) next.delete(nid); else next.add(nid);
+      return next;
+    });
+  };
+
+  const selectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      visiblePersonal.forEach((p) => next.add(Number(p.id)));
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!prendaId) return setErr('Seleccione la prenda a entregar.');
+    if (!selectedIds.size) return setErr('Marque al menos una persona para asignar la prenda.');
+    setSaving(true); setErr('');
+    try {
+      const entregas = [...selectedIds].map((pid) => ({
+        personal_id: pid,
+        talla: (tallaPorPersona[pid] || '').trim() || tallaDefault.trim() || null,
+        cantidad: Math.max(1, Number(cantidad) || 1),
+      }));
+      const r = await api('/vestimenta/masiva', {
+        method: 'POST',
+        body: {
+          prenda_id: Number(prendaId),
+          talla: tallaDefault.trim() || null,
+          cantidad: Math.max(1, Number(cantidad) || 1),
+          fecha_entrega: fechaEntrega || null,
+          fecha_vencimiento: noAplicaVenc ? null : (fechaVenc || null),
+          estado,
+          entregas,
+        },
+      });
+      toast.success(`Prenda entregada unitariamente en ${r.creados} ficha${r.creados === 1 ? '' : 's'} de personal`);
+      onDone?.(r);
+      onClose();
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const selCount = selectedIds.size;
+
+  return (
+    <Modal title="Entregar prenda a personal (unitaria por ficha)" large onClose={onClose}>
+      <form onSubmit={submit}>
+        {err && <div className="error">{err}</div>}
+        <div className="info-banner" style={{ fontSize: '0.8rem', marginBottom: 10 }}>
+          Se creará <b>un registro individual (unitario)</b> en la ficha de vestimenta de cada persona seleccionada. Puedes definir una talla general o ajustarla por persona.
+        </div>
+
+        <div className="form-grid">
+          <div>
+            <label>Filtrar por línea / sublínea (opcional)</label>
+            <TipoPrendaTreeSelect
+              lineas={lineas}
+              tipo={tipoFiltro.tipo}
+              sublinea={tipoFiltro.sublinea}
+              placeholder="Todas las líneas y sublíneas"
+              emptyLabel="— Todas las prendas —"
+              onChange={(val) => {
+                setTipoFiltro(val);
+                if (prendaSel && ((val.tipo && normText(prendaSel.tipo) !== normText(val.tipo)) || (val.sublinea && normText(prendaSel.sublinea) !== normText(val.sublinea)))) {
+                  setPrendaId('');
+                  setVencTouched(false);
+                }
+              }}
+            />
+          </div>
+          <div>
+            <label>Prenda a entregar *</label>
+            <SearchSelect
+              options={prendaOpts}
+              value={prendaId}
+              onChange={(v) => { setPrendaId(v); setVencTouched(false); }}
+              placeholder="Buscar prenda del catálogo…"
+              emptyLabel="— Seleccionar prenda —"
+              required
+            />
+          </div>
+          <div>
+            <label>Talla por defecto</label>
+            <input
+              value={tallaDefault}
+              placeholder="Ej: L, 42, U (opcional)"
+              onChange={(e) => setTallaDefault(e.target.value)}
+            />
+          </div>
+          <div>
+            <label>Cantidad por persona</label>
+            <input
+              type="number"
+              min="1"
+              value={cantidad}
+              onChange={(e) => setCantidad(Math.max(1, Number(e.target.value) || 1))}
+            />
+          </div>
+          <div>
+            <label>Fecha de entrega</label>
+            <input type="date" value={fechaEntrega} onChange={(e) => setFechaEntrega(e.target.value)} />
+          </div>
+          <div>
+            <div className="field-label-row">
+              <label>
+                Fecha de vencimiento
+                {!noAplicaVenc && prendaSel?.vida_util_meses ? <span className="muted"> ({prendaSel.vida_util_meses}m)</span> : null}
+              </label>
+              <label className="field-na-chk">
+                <input
+                  type="checkbox"
+                  checked={noAplicaVenc}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setVencTouched(true);
+                    setNoAplicaVenc(checked);
+                    if (checked) setFechaVenc('');
+                    else if (prendaSel?.vida_util_meses && fechaEntrega) {
+                      setFechaVenc(addMonthsIso(fechaEntrega, prendaSel.vida_util_meses));
+                    }
+                  }}
+                />
+                <span>No aplica</span>
+              </label>
+            </div>
+            {noAplicaVenc ? (
+              <input type="text" value="No aplica" disabled className="input-na" aria-label="Fecha de vencimiento: No aplica" />
+            ) : (
+              <input
+                type="date"
+                value={fechaVenc}
+                onChange={(e) => { setVencTouched(true); setFechaVenc(e.target.value); }}
+              />
+            )}
+          </div>
+          <div>
+            <label>Estado inicial</label>
+            <select value={estado} onChange={(e) => setEstado(e.target.value)}>
+              {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+        </div>
+
+        <div className="bulk-pers-box">
+          <div className="bulk-pers-head">
+            <div>
+              <b>Personal destinatario</b>{' '}
+              <span className="badge b-operativa">{selCount} seleccionado{selCount === 1 ? '' : 's'}</span>
+            </div>
+            <div className="actions">
+              <button type="button" className="btn sm" onClick={selectAllVisible}>☑ Marcar visibles ({visiblePersonal.length})</button>
+              {selCount > 0 && <button type="button" className="btn sm" onClick={clearSelection}>☐ Limpiar</button>}
+            </div>
+          </div>
+
+          <div className="bulk-pers-filters">
+            <SearchInput placeholder="Buscar personal por nombre, RUT o cargo…" value={qPers} onChange={setQPers} />
+            {cuarteles.length > 1 && (
+              <select value={cuartelId} onChange={(e) => setCuartelId(e.target.value)}>
+                <option value="">Cuartel: todos</option>
+                {cuarteles.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+              </select>
+            )}
+            <label className="chk-opt" style={{ fontSize: '0.78rem' }}>
+              <input type="checkbox" checked={soloActivos} onChange={(e) => setSoloActivos(e.target.checked)} />
+              <span>Solo activos</span>
+            </label>
+          </div>
+
+          <div className="bulk-pers-list">
+            {visiblePersonal.map((p) => {
+              const checked = selectedIds.has(Number(p.id));
+              return (
+                <div key={p.id} className={`bulk-pers-row${checked ? ' selected' : ''}`}>
+                  <label className="bulk-pers-pick">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => togglePersona(p.id)}
+                    />
+                    <div className="bulk-pers-info">
+                      <div className="bulk-pers-name">{nombrePersona(p)}</div>
+                      <div className="bulk-pers-meta">
+                        {[p.rut, p.rango, p.cargo, p.cuartel].filter(Boolean).join(' · ') || 'Sin detalles'}
+                      </div>
+                    </div>
+                  </label>
+                  {checked && (
+                    <div className="bulk-pers-talla">
+                      <input
+                        type="text"
+                        aria-label={`Talla para ${nombrePersona(p)}`}
+                        placeholder={tallaDefault ? `Talla (${tallaDefault})` : 'Talla indiv.'}
+                        value={tallaPorPersona[p.id] || ''}
+                        onChange={(e) => setTallaPorPersona((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {!visiblePersonal.length && (
+              <div className="chk-empty muted">No se encontró personal con los filtros actuales.</div>
+            )}
+          </div>
+        </div>
+
+        <div className="foot">
+          <span className="chk-foot-stat">
+            {selCount > 0
+              ? `Se registrará 1 ficha unitaria por persona (${selCount} en total)`
+              : 'Marca una o más personas de la lista'}
+          </span>
+          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <button className="btn primary" disabled={saving || !prendaId || selCount === 0}>
+            {saving ? 'Entregando…' : `✓ Entregar a ${selCount} persona${selCount === 1 ? '' : 's'}`}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ===================== Página Catálogo de Prendas =====================
+export function Prendas() {
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [rows, setRows] = useState([]);
+  const [lineas, setLineas] = useState([]);
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState('');
+  const [edit, setEdit] = useState(null);
+  const [manageTipos, setManageTipos] = useState(false);
+  const [entregarPrenda, setEntregarPrenda] = useState(null);
+
+  const tipoFiltro = searchParams.get('tipo') || '';
+  const subFiltro = searchParams.get('sublinea') || '';
+
+  const setFilter = (k, v) => {
+    const next = new URLSearchParams(searchParams);
+    if (v) next.set(k, v); else next.delete(k);
+    if (k === 'tipo') next.delete('sublinea');
+    setSearchParams(next, { replace: true });
+  };
+
+  const loadTipos = useCallback(() => {
+    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+  }, []);
+
+  const loadRows = useCallback(() => {
+    const qs = new URLSearchParams(Object.entries({ tipo: tipoFiltro, sublinea: subFiltro }).filter(([, v]) => v)).toString();
+    api(`/prendas${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+  }, [tipoFiltro, subFiltro]);
+
+  useEffect(() => { loadTipos(); }, [loadTipos]);
+  useEffect(() => { loadRows(); }, [loadRows]);
+
+  const save = async (data) => {
+    if (edit?.id) {
+      await api(`/prendas/${edit.id}`, { method: 'PUT', body: data });
+      toast.success('Prenda actualizada');
+    } else {
+      await api('/prendas', { method: 'POST', body: data });
+      toast.success('Prenda creada');
+    }
+    loadRows();
+  };
+
+  const del = async (row) => {
+    if (!(await confirm(`¿Eliminar "${row.nombre}" del catálogo?`, { confirmText: 'Eliminar' }))) return;
+    try {
+      await api(`/prendas/${row.id}`, { method: 'DELETE' });
+      toast.success('Prenda eliminada');
+      loadRows();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const lineaOpciones = useMemo(() => {
+    const names = lineas.map((l) => l.nombre);
+    const seen = new Set(names.map((n) => normText(n)));
+    for (const r of rows) {
+      if (r.tipo && !seen.has(normText(r.tipo))) {
+        seen.add(normText(r.tipo));
+        names.push(r.tipo);
+      }
+    }
+    return names;
+  }, [lineas, rows]);
+
+  const subOpciones = useMemo(() => {
+    const subs = tipoFiltro
+      ? (lineas.find((l) => l.nombre === tipoFiltro)?.sublineas || []).map((s) => s.nombre)
+      : lineas.flatMap((l) => (l.sublineas || []).map((s) => s.nombre));
+    const seen = new Set(subs.map((s) => normText(s)));
+    for (const r of rows) {
+      if (r.sublinea && (!tipoFiltro || normText(r.tipo) === normText(tipoFiltro)) && !seen.has(normText(r.sublinea))) {
+        seen.add(normText(r.sublinea));
+        subs.push(r.sublinea);
+      }
+    }
+    return subs;
+  }, [lineas, rows, tipoFiltro]);
+
+  const filtered = useMemo(() => {
+    if (!q.trim()) return rows;
+    const qn = normText(q);
+    return rows.filter((r) => normText(`${r.nombre} ${r.tipo || ''} ${r.sublinea || ''} ${r.descripcion || ''}`).includes(qn));
+  }, [rows, q]);
+
+  const hasFilters = !!(q || tipoFiltro || subFiltro);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Catálogo de Prendas <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
+        <div className="actions">
+          <button type="button" className="btn" onClick={() => setManageTipos(true)}>📂 Líneas y sublíneas</button>
+          {can('prendas', 'escribir') && (
+            <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva prenda</button>
+          )}
+        </div>
+      </div>
+      {err && <div className="error">{err}</div>}
+
+      <div className="filters">
+        <SearchInput placeholder="Buscar prenda, línea o sublínea…" value={q} onChange={setQ} />
+        <select value={tipoFiltro} onChange={(e) => setFilter('tipo', e.target.value)}>
+          <option value="">Línea: todas</option>
+          {lineaOpciones.map((l) => <option key={l} value={l}>{l}</option>)}
+        </select>
+        {subOpciones.length > 0 && (
+          <select value={subFiltro} onChange={(e) => setFilter('sublinea', e.target.value)}>
+            <option value="">Sublínea: todas</option>
+            {subOpciones.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
+        )}
+        {hasFilters && <button type="button" className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
+      </div>
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              <th>Nombre</th>
+              <th>Línea</th>
+              <th>Sublínea</th>
+              <th>Vida útil (meses)</th>
+              <th>Descripción</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((r) => (
+              <tr key={r.id}>
+                <td data-label="Nombre"><b>{r.nombre}</b></td>
+                <td data-label="Línea">{r.tipo ? <span className="badge">{r.tipo}</span> : <span className="muted">-</span>}</td>
+                <td data-label="Sublínea">{r.sublinea || <span className="muted">-</span>}</td>
+                <td data-label="Vida útil">{r.vida_util_meses ?? '-'}</td>
+                <td data-label="Descripción">{r.descripcion || '-'}</td>
+                <td className="actions-cell">
+                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                    {can('vestimenta', 'escribir') && (
+                      <button type="button" className="btn sm" title="Entregar esta prenda a uno o varios integrantes del personal" onClick={() => setEntregarPrenda(r)}>
+                        🧥 Entregar
+                      </button>
+                    )}
+                    {can('prendas', 'modificar') && <button type="button" className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
+                    {can('prendas', 'borrar') && <button type="button" className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!filtered.length && <tr><td colSpan={6} className="empty-cell muted">Sin prendas registradas</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {edit && (
+        <PrendaFormModal
+          initial={edit}
+          lineas={lineas}
+          onSave={save}
+          onClose={() => setEdit(null)}
+          onManageTipos={() => setManageTipos(true)}
+          canManageTipos={can('prendas', 'escribir') || can('prendas', 'modificar')}
+        />
+      )}
+
+      {manageTipos && (
+        <GestionTiposPrendaModal
+          onClose={() => setManageTipos(false)}
+          onChanged={() => { loadTipos(); loadRows(); }}
+        />
+      )}
+
+      {entregarPrenda && (
+        <EntregaMasivaModal
+          initialPrendaId={entregarPrenda.id}
+          onClose={() => setEntregarPrenda(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ===================== Página Personal (con selección múltiple + Ficha) =====================
+export function Personal() {
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const cuarteles = useOptions('cuarteles', (r) => r.nombre);
+  const [rows, setRows] = useState([]);
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState('');
+  const [edit, setEdit] = useState(null);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [entregarModal, setEntregarModal] = useState(false);
+
+  const canEntregar = can('vestimenta', 'escribir');
+  const cuartelId = searchParams.get('cuartel_id') || '';
+
+  const setFilter = (name, val) => {
+    const next = new URLSearchParams(searchParams);
+    if (val) next.set(name, val); else next.delete(name);
+    setSearchParams(next, { replace: true });
+  };
+
+  const load = useCallback(() => {
+    const qs = cuartelId ? `?cuartel_id=${encodeURIComponent(cuartelId)}` : '';
+    api(`/personal${qs}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+  }, [cuartelId]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const filtered = useMemo(() => {
+    if (!q.trim()) return rows;
+    const qn = normText(q);
+    return rows.filter((r) => normText(`${r.rut || ''} ${r.nombre || ''} ${r.apellido || ''} ${r.rango || ''} ${r.cargo || ''} ${r.cuartel || ''} ${r.telefono || ''}`).includes(qn));
+  }, [rows, q]);
+
+  const allVisibleSelected = filtered.length > 0 && filtered.every((r) => selectedIds.has(r.id));
+
+  const toggleOne = (id) => setSelectedIds((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const toggleAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) filtered.forEach((r) => next.delete(r.id));
+      else filtered.forEach((r) => next.add(r.id));
+      return next;
+    });
+  };
+
+  const save = async (data) => {
+    if (edit.id) {
+      await api(`/personal/${edit.id}`, { method: 'PUT', body: data });
+      toast.success('Personal actualizado');
+    } else {
+      await api('/personal', { method: 'POST', body: data });
+      toast.success('Personal registrado');
+    }
+    load();
+  };
+
+  const del = async (row) => {
+    if (!(await confirm(`¿Eliminar a "${nombrePersona(row)}"? Esta acción no se puede deshacer.`, { confirmText: 'Eliminar' }))) return;
+    try {
+      await api(`/personal/${row.id}`, { method: 'DELETE' });
+      setSelectedIds((prev) => { const next = new Set(prev); next.delete(row.id); return next; });
+      toast.success('Registro eliminado');
+      load();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const fields = [
+    { name: 'rut', label: 'RUT' },
+    { name: 'nombre', label: 'Nombre', required: true },
+    { name: 'apellido', label: 'Apellido' },
+    { name: 'rango', label: 'Rango' },
+    { name: 'cargo', label: 'Cargo' },
+    { name: 'cuartel_id', label: 'Cuartel', optionsFrom: { resource: 'cuarteles' } },
+    { name: 'telefono', label: 'Teléfono' },
+    { name: 'email', label: 'Email', type: 'email' },
+    { name: 'activo', label: 'Activo', type: 'checkbox' },
+  ];
+
+  const hasFilters = !!(q || cuartelId);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Personal <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
+        <div className="actions">
+          {canEntregar && (
+            <button
+              type="button"
+              className={`btn${selectedIds.size ? ' primary' : ''}`}
+              onClick={() => setEntregarModal(true)}
+            >
+              🧥 {selectedIds.size ? `Entregar prenda (${selectedIds.size})` : 'Entregar prenda a varios'}
+            </button>
+          )}
+          {can('personal', 'escribir') && (
+            <button type="button" className="btn primary" onClick={() => setEdit({ activo: 1 })}>+ Nuevo</button>
+          )}
+        </div>
+      </div>
+      {err && <div className="error">{err}</div>}
+
+      <div className="filters">
+        <SearchInput placeholder="Buscar personal…" value={q} onChange={setQ} />
+        <select value={cuartelId} onChange={(e) => setFilter('cuartel_id', e.target.value)}>
+          <option value="">Cuartel: todos</option>
+          {cuarteles.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+        {hasFilters && <button type="button" className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
+      </div>
+
+      {canEntregar && selectedIds.size > 0 && (
+        <div className="bulk-bar">
+          <span><b>{selectedIds.size}</b> persona{selectedIds.size === 1 ? '' : 's'} marcada{selectedIds.size === 1 ? '' : 's'}</span>
+          <div className="actions">
+            <button type="button" className="btn sm primary" onClick={() => setEntregarModal(true)}>🧥 Entregar prenda (unitaria por ficha)</button>
+            <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>Limpiar selección</button>
+          </div>
+        </div>
+      )}
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              {canEntregar && (
+                <th style={{ width: 38, textAlign: 'center' }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Seleccionar todo el personal visible"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                  />
+                </th>
+              )}
+              <th>RUT</th>
+              <th>Nombre</th>
+              <th>Rango</th>
+              <th>Cargo</th>
+              <th>Cuartel</th>
+              <th>Teléfono</th>
+              <th>Activo</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((r) => {
+              const checked = selectedIds.has(r.id);
+              return (
+                <tr key={r.id} className={checked ? 'row-selected' : undefined}>
+                  {canEntregar && (
+                    <td data-label="Marcar" style={{ textAlign: 'center' }}>
+                      <input
+                        type="checkbox"
+                        aria-label={`Marcar a ${nombrePersona(r)}`}
+                        checked={checked}
+                        onChange={() => toggleOne(r.id)}
+                      />
+                    </td>
+                  )}
+                  <td data-label="RUT">{r.rut || '-'}</td>
+                  <td data-label="Nombre">
+                    <Link to={`/personal/${r.id}`} className="link-primary">{nombrePersona(r)}</Link>
+                  </td>
+                  <td data-label="Rango">{r.rango || '-'}</td>
+                  <td data-label="Cargo">{r.cargo || '-'}</td>
+                  <td data-label="Cuartel">{r.cuartel || '-'}</td>
+                  <td data-label="Teléfono">{r.telefono || '-'}</td>
+                  <td data-label="Activo">{r.activo ? 'Sí' : 'No'}</td>
+                  <td className="actions-cell">
+                    <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                      <Link to={`/personal/${r.id}`} className="btn sm">Ficha</Link>
+                      {can('reportes') && <button type="button" className="btn sm" title="PDF vestimenta" onClick={() => openPdf(`/vestimenta/${r.id}`)}>PDF vest.</button>}
+                      {can('personal', 'modificar') && <button type="button" className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
+                      {can('personal', 'borrar') && <button type="button" className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!filtered.length && <tr><td colSpan={canEntregar ? 9 : 8} className="empty-cell muted">Sin registros</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {edit && (
+        <FormModal
+          title={edit.id ? 'Editar Personal' : 'Nuevo registro · Personal'}
+          fields={fields}
+          initial={edit}
+          onSave={save}
+          onClose={() => setEdit(null)}
+        />
+      )}
+
+      {entregarModal && (
+        <EntregaMasivaModal
+          initialPersonalIds={[...selectedIds]}
+          onClose={() => setEntregarModal(false)}
+          onDone={() => setSelectedIds(new Set())}
+        />
+      )}
+    </>
+  );
+}
+
+// ===================== Página Ficha de Personal =====================
+export function PersonalFicha() {
+  const { id } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  const [editVest, setEditVest] = useState(null);
+
+  const load = useCallback(() => {
+    api(`/personal/${id}/ficha`).then((r) => { setData(r); setErr(''); }).catch((e) => setErr(e.message));
+  }, [id]);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (err) return <><p><Link to="/personal" className="btn sm">← Volver a personal</Link></p><div className="error">{err}</div></>;
+  if (!data) return <p>Cargando ficha…</p>;
+
+  const { persona: p, vestimenta, dotaciones } = data;
+  const availableTabs = [
+    vestimenta !== null && { id: 'vestimenta', label: `Vestimenta asignada (${vestimenta.length})` },
+    dotaciones !== null && { id: 'dotaciones', label: `Dotaciones (${dotaciones.length})` },
+  ].filter(Boolean);
+
+  const requestedTab = searchParams.get('tab');
+  const activeTab = availableTabs.some((t) => t.id === requestedTab) ? requestedTab : (availableTabs[0]?.id || '');
+  const setTab = (t) => setSearchParams({ tab: t }, { replace: true });
+
+  const saveVest = async (formData) => {
+    const payload = { ...formData, personal_id: p.id };
+    if (editVest?.id) {
+      await api(`/vestimenta/${editVest.id}`, { method: 'PUT', body: payload });
+      toast.success('Registro de vestimenta actualizado');
+    } else {
+      await api('/vestimenta', { method: 'POST', body: payload });
+      toast.success('Prenda asignada en la ficha');
+    }
+    load();
+  };
+
+  const delVest = async (v) => {
+    if (!(await confirm(`¿Eliminar "${v.prenda}" de la ficha de ${nombrePersona(p)}?`, { confirmText: 'Eliminar' }))) return;
+    try {
+      await api(`/vestimenta/${v.id}`, { method: 'DELETE' });
+      toast.success('Registro eliminado');
+      load();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const vestFields = [
+    {
+      name: 'prenda_id',
+      label: 'Prenda',
+      required: true,
+      optionsFrom: {
+        resource: 'prendas',
+        label: (r) => {
+          const path = formatTipoPath(r.tipo, r.sublinea);
+          return path ? `${r.nombre} (${path})` : r.nombre;
+        },
+      },
+    },
+    { name: 'talla', label: 'Talla' },
+    { name: 'cantidad', label: 'Cantidad', type: 'number' },
+    { name: 'fecha_entrega', label: 'Fecha entrega', type: 'date' },
+    { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date', allowNoAplica: true },
+    { name: 'estado', label: 'Estado', type: 'select', options: ESTADOS_ITEM },
+  ];
+
+  return (
+    <>
+      <div style={{ marginBottom: 10 }}>
+        <Link to="/personal" className="muted" style={{ fontSize: 13 }}>← Personal</Link>
+      </div>
+      <div className="page-head">
+        <h1>
+          {nombrePersona(p)}{' '}
+          <span className={`badge ${p.activo ? 'b-operativa' : 'b-fuera_de_servicio'}`}>
+            {p.activo ? 'Activo' : 'Inactivo'}
+          </span>
+        </h1>
+        <div className="actions">
+          {can('vestimenta', 'escribir') && (
+            <button
+              type="button"
+              className="btn primary"
+              onClick={() => setEditVest({ cantidad: 1, estado: 'bueno', fecha_entrega: todayIso() })}
+            >
+              + Entregar prenda
+            </button>
+          )}
+          {can('reportes') && (
+            <button type="button" className="btn" onClick={() => openPdf(`/vestimenta/${p.id}`)}>PDF vestimenta</button>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="meta-grid">
+          <div className="meta-item"><div className="k">RUT</div><div className="v">{p.rut || '-'}</div></div>
+          <div className="meta-item"><div className="k">Rango</div><div className="v">{p.rango || '-'}</div></div>
+          <div className="meta-item"><div className="k">Cargo</div><div className="v">{p.cargo || '-'}</div></div>
+          <div className="meta-item"><div className="k">Cuartel</div><div className="v">{p.cuartel || '-'}</div></div>
+          <div className="meta-item"><div className="k">Teléfono</div><div className="v">{p.telefono || '-'}</div></div>
+          <div className="meta-item"><div className="k">Email</div><div className="v">{p.email || '-'}</div></div>
+        </div>
+      </div>
+
+      {!!availableTabs.length && (
+        <div className="tabs">
+          {availableTabs.map((t) => (
+            <button key={t.id} className={`tab${activeTab === t.id ? ' active' : ''}`} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {activeTab === 'vestimenta' && vestimenta && (
+        <div className="table-wrap">
+          <table className="responsive">
+            <thead>
+              <tr>
+                <th>Prenda</th>
+                <th>Línea / Sublínea</th>
+                <th>Talla</th>
+                <th>Cant.</th>
+                <th>Entrega</th>
+                <th>Vence</th>
+                <th>Estado</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {vestimenta.map((v) => (
+                <tr key={v.id}>
+                  <td data-label="Prenda"><b>{v.prenda}</b></td>
+                  <td data-label="Línea / Sublínea">{formatTipoPath(v.prenda_tipo, v.prenda_sublinea) || <span className="muted">-</span>}</td>
+                  <td data-label="Talla">{v.talla || '-'}</td>
+                  <td data-label="Cant.">{v.cantidad ?? 1}</td>
+                  <td data-label="Entrega">{v.fecha_entrega || '-'}</td>
+                  <td data-label="Vence">{v.fecha_vencimiento || <span className="muted">No aplica</span>}</td>
+                  <td data-label="Estado"><Badge v={v.estado} /></td>
+                  <td className="actions-cell">
+                    <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                      {can('vestimenta', 'modificar') && <button type="button" className="btn sm" onClick={() => setEditVest(v)}>Editar</button>}
+                      {can('vestimenta', 'borrar') && <button type="button" className="btn sm danger" onClick={() => delVest(v)}>× Borrar</button>}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {!vestimenta.length && <tr><td colSpan={8} className="empty-cell muted">Sin prendas asignadas en esta ficha.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {activeTab === 'dotaciones' && dotaciones && (
+        <div className="table-wrap">
+          <table className="responsive">
+            <thead>
+              <tr>
+                <th>Turno</th>
+                <th>Bravo</th>
+                <th>Función</th>
+                <th>Máquina</th>
+                <th>Cuartel</th>
+                {dotaciones.some((d) => d.estado_faena !== undefined) && <th>Estado</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {dotaciones.map((d) => (
+                <tr key={d.id}>
+                  <td data-label="Turno">{d.turno || '-'}</td>
+                  <td data-label="Bravo">{d.clave || '—'}</td>
+                  <td data-label="Función">{d.funcion || '-'}</td>
+                  <td data-label="Máquina">
+                    {d.unidad_id
+                      ? (can('unidades') ? <Link to={`/unidades/${d.unidad_id}`} className="link-primary">{d.unidad}</Link> : d.unidad)
+                      : <span className="muted">Sin asignar</span>}
+                  </td>
+                  <td data-label="Cuartel">{d.cuartel || 'S/N'}</td>
+                  {dotaciones.some((x) => x.estado_faena !== undefined) && <td data-label="Estado"><Badge v={d.estado_faena} /></td>}
+                </tr>
+              ))}
+              {!dotaciones.length && <tr><td colSpan={6} className="empty-cell muted">Sin dotaciones asignadas.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {editVest && (
+        <FormModal
+          title={editVest.id ? `Editar vestimenta · ${nombrePersona(p)}` : `Asignar prenda a ${nombrePersona(p)}`}
+          fields={vestFields}
+          initial={editVest}
+          onSave={saveVest}
+          onClose={() => setEditVest(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ===================== Página Vestimenta del Personal =====================
+export function Vestimenta() {
+  const { can } = useAuth();
+  const { toast, confirm } = useUi();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const personalOpts = useOptions('personal', nombrePersona);
+  const [lineas, setLineas] = useState([]);
+  const [rows, setRows] = useState([]);
+  const [err, setErr] = useState('');
+  const [q, setQ] = useState('');
+  const [edit, setEdit] = useState(null);
+  const [masivaOpen, setMasivaOpen] = useState(false);
+
+  const personalId = searchParams.get('personal_id') || '';
+  const tipo = searchParams.get('tipo') || '';
+  const estado = searchParams.get('estado') || '';
+
+  const setFilter = (k, v) => {
+    const next = new URLSearchParams(searchParams);
+    if (v) next.set(k, v); else next.delete(k);
+    setSearchParams(next, { replace: true });
+  };
+
+  useEffect(() => {
+    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+  }, []);
+
+  const load = useCallback(() => {
+    const qs = new URLSearchParams(Object.entries({ personal_id: personalId, tipo, estado }).filter(([, v]) => v)).toString();
+    api(`/vestimenta${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+  }, [personalId, tipo, estado]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const save = async (data) => {
+    if (edit.id) {
+      await api(`/vestimenta/${edit.id}`, { method: 'PUT', body: data });
+      toast.success('Registro actualizado');
+    } else {
+      await api('/vestimenta', { method: 'POST', body: data });
+      toast.success('Prenda asignada');
+    }
+    load();
+  };
+
+  const del = async (row) => {
+    if (!(await confirm('¿Eliminar este registro de vestimenta? Esta acción no se puede deshacer.', { confirmText: 'Eliminar' }))) return;
+    try {
+      await api(`/vestimenta/${row.id}`, { method: 'DELETE' });
+      toast.success('Registro eliminado');
+      load();
+    } catch (e) { toast.error(e.message); }
+  };
+
+  const filtered = useMemo(() => {
+    if (!q.trim()) return rows;
+    const qn = normText(q);
+    return rows.filter((r) => normText(`${r.persona || ''} ${r.prenda || ''} ${r.prenda_tipo || ''} ${r.prenda_sublinea || ''} ${r.talla || ''} ${r.cuartel || ''}`).includes(qn));
+  }, [rows, q]);
+
+  const fields = [
+    { name: 'personal_id', label: 'Personal', required: true, optionsFrom: { resource: 'personal', label: nombrePersona } },
+    {
+      name: 'prenda_id',
+      label: 'Prenda',
+      required: true,
+      optionsFrom: {
+        resource: 'prendas',
+        label: (r) => {
+          const path = formatTipoPath(r.tipo, r.sublinea);
+          return path ? `${r.nombre} (${path})` : r.nombre;
+        },
+      },
+    },
+    { name: 'talla', label: 'Talla' },
+    { name: 'cantidad', label: 'Cantidad', type: 'number' },
+    { name: 'fecha_entrega', label: 'Fecha entrega', type: 'date' },
+    { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date', allowNoAplica: true },
+    { name: 'estado', label: 'Estado', type: 'select', options: ESTADOS_ITEM },
+  ];
+
+  const hasFilters = !!(q || personalId || tipo || estado);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>Vestimenta del Personal <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
+        <div className="actions">
+          {can('vestimenta', 'escribir') && (
+            <>
+              <button type="button" className="btn primary" onClick={() => setMasivaOpen(true)}>🧥 + Entregar a varios</button>
+              <button type="button" className="btn" onClick={() => setEdit({ cantidad: 1, estado: 'bueno', fecha_entrega: todayIso(), ...(personalId ? { personal_id: personalId } : {}) })}>+ Individual</button>
+            </>
+          )}
+        </div>
+      </div>
+      {err && <div className="error">{err}</div>}
+
+      <div className="filters">
+        <SearchInput placeholder="Buscar persona, prenda, talla…" value={q} onChange={setQ} />
+        <select value={personalId} onChange={(e) => setFilter('personal_id', e.target.value)}>
+          <option value="">Personal: todos</option>
+          {personalOpts.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+        <select value={tipo} onChange={(e) => setFilter('tipo', e.target.value)}>
+          <option value="">Línea: todas</option>
+          {lineas.map((l) => <option key={l.id} value={l.nombre}>{l.nombre}</option>)}
+        </select>
+        <select value={estado} onChange={(e) => setFilter('estado', e.target.value)}>
+          <option value="">Estado: todos</option>
+          {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        {hasFilters && <button type="button" className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
+      </div>
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              <th>Personal</th>
+              <th>Prenda</th>
+              <th>Línea / Sublínea</th>
+              <th>Talla</th>
+              <th>Cant.</th>
+              <th>Entrega</th>
+              <th>Vence</th>
+              <th>Estado</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.map((r) => (
+              <tr key={r.id}>
+                <td data-label="Personal">
+                  {can('personal') ? <Link to={`/personal/${r.personal_id}`} className="link-primary">{r.persona}</Link> : r.persona}
+                </td>
+                <td data-label="Prenda"><b>{r.prenda}</b></td>
+                <td data-label="Línea / Sublínea">{formatTipoPath(r.prenda_tipo, r.prenda_sublinea) || <span className="muted">-</span>}</td>
+                <td data-label="Talla">{r.talla || '-'}</td>
+                <td data-label="Cant.">{r.cantidad ?? 1}</td>
+                <td data-label="Entrega">{r.fecha_entrega || '-'}</td>
+                <td data-label="Vence">{r.fecha_vencimiento || <span className="muted">No aplica</span>}</td>
+                <td data-label="Estado"><Badge v={r.estado} /></td>
+                <td className="actions-cell">
+                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                    {can('personal') && <Link to={`/personal/${r.personal_id}`} className="btn sm">Ficha</Link>}
+                    {can('vestimenta', 'modificar') && <button type="button" className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
+                    {can('vestimenta', 'borrar') && <button type="button" className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!filtered.length && <tr><td colSpan={9} className="empty-cell muted">Sin registros de vestimenta</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {edit && (
+        <FormModal
+          title={edit.id ? 'Editar Vestimenta' : 'Asignar prenda individual'}
+          fields={fields}
+          initial={edit}
+          onSave={save}
+          onClose={() => setEdit(null)}
+        />
+      )}
+
+      {masivaOpen && (
+        <EntregaMasivaModal
+          initialPersonalIds={personalId ? [Number(personalId)] : []}
+          onClose={() => setMasivaOpen(false)}
+          onDone={load}
+        />
+      )}
+    </>
+  );
+}

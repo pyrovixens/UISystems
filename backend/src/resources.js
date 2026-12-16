@@ -76,20 +76,25 @@ export const RESOURCES = {
   prendas: {
     alias: 'pr',
     table: 'prendas',
-    fields: ['nombre', 'tipo', 'descripcion', 'vida_util_meses'],
+    fields: ['nombre', 'tipo', 'sublinea', 'descripcion', 'vida_util_meses'],
     required: ['nombre'],
     list: 'SELECT pr.* FROM prendas pr',
-    order: 'pr.nombre',
+    order: "COALESCE(pr.tipo, '~'), COALESCE(pr.sublinea, '~'), pr.nombre",
+    filters: { tipo: 'pr.tipo', sublinea: 'pr.sublinea' },
   },
   vestimenta: {
     alias: 'v',
     table: 'vestimenta',
     fields: ['personal_id', 'prenda_id', 'talla', 'cantidad', 'fecha_entrega', 'fecha_vencimiento', 'estado'],
     required: ['personal_id', 'prenda_id'],
-    list: `SELECT v.*, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda
-           FROM vestimenta v JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id`,
-    order: 'p.apellido, pr.nombre',
-    filters: { personal_id: 'v.personal_id' },
+    list: `SELECT v.*, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rut, c.nombre AS cuartel,
+            pr.nombre AS prenda, pr.tipo AS prenda_tipo, pr.sublinea AS prenda_sublinea
+           FROM vestimenta v
+           JOIN personal p ON p.id = v.personal_id
+           LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+           JOIN prendas pr ON pr.id = v.prenda_id`,
+    order: 'p.apellido, p.nombre, pr.nombre',
+    filters: { personal_id: 'v.personal_id', prenda_id: 'v.prenda_id', tipo: 'pr.tipo', estado: 'v.estado' },
   },
   reglas: {
     alias: 'r',

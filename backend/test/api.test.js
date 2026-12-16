@@ -399,4 +399,87 @@ test('flujo completo', async (t) => {
   assert.equal(bulkUb.status, 200);
   assert.ok(bulkUb.data.notificados >= 1);
   assert.equal((await call(`/inventario/${invC1Item.id}`, { token: brigC1Token })).data.ubicacion, 'Cajonera Derecha 2');
+
+  // Catálogo de prendas: líneas y sublíneas expandibles
+  const tiposInit = (await call('/prendas/tipos', { token })).data;
+  assert.ok(tiposInit.lineas.some((l) => l.nombre === 'Calzado' && l.sublineas.length > 0));
+  assert.ok(tiposInit.lineas.some((l) => l.nombre === 'EPP' && l.sublineas.length > 0));
+
+  const newLinea = await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'Rescate Técnico' } });
+  assert.equal(newLinea.status, 201);
+  // Duplicado rechazado
+  assert.equal((await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'rescate técnico' } })).status, 409);
+
+  const newSub = await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'Arnés Integral', parent_id: newLinea.data.id } });
+  assert.equal(newSub.status, 201);
+  // No permite tercer nivel
+  assert.equal((await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'Sub-sub', parent_id: newSub.data.id } })).status, 400);
+
+  const prResc = await call('/prendas', {
+    method: 'POST', token,
+    body: { nombre: 'Arnés Cuerpo Completo', tipo: 'Rescate Técnico', sublinea: 'Arnés Integral', vida_util_meses: 60 },
+  });
+  assert.equal(prResc.status, 201);
+
+  // Renombrar sublínea actualiza las prendas que la usan
+  const renSub = await call(`/prendas/tipos/${newSub.data.id}`, { method: 'PUT', token, body: { nombre: 'Arnés de Rescate' } });
+  assert.equal(renSub.status, 200);
+  const prCheck = (await call(`/prendas/${prResc.data.id}`, { token })).data;
+  assert.equal(prCheck.tipo, 'Rescate Técnico');
+  assert.equal(prCheck.sublinea, 'Arnés de Rescate');
+  const prFiltered = (await call('/prendas?tipo=Rescate%20T%C3%A9cnico&sublinea=Arn%C3%A9s%20de%20Rescate', { token })).data;
+  assert.equal(prFiltered.length, 1);
+
+  // Entrega múltiple de una misma prenda a varios del personal -> se crea 1 registro unitario en la ficha de cada persona
+  const persList = (await call('/personal', { token })).data;
+  const persA = persList[0];
+  const persB = persList[1];
+  const persC2 = await call('/personal', { method: 'POST', token, body: { nombre: 'Carlos', apellido: 'Norte', cuartel_id: c2.id } });
+  assert.equal(persC2.status, 201);
+
+  const entregaMasiva = await call('/vestimenta/masiva', {
+    method: 'POST', token,
+    body: {
+      prenda_id: prResc.data.id,
+      talla: 'M',
+      cantidad: 1,
+      fecha_entrega: '2026-12-16',
+      fecha_vencimiento: '2031-12-16',
+      estado: 'bueno',
+      entregas: [
+        { personal_id: persA.id, talla: 'L' },
+        { personal_id: persB.id },
+      ],
+    },
+  });
+  assert.equal(entregaMasiva.status, 201);
+  assert.equal(entregaMasiva.data.creados, 2);
+  assert.equal(entregaMasiva.data.ids.length, 2);
+  assert.notEqual(entregaMasiva.data.ids[0], entregaMasiva.data.ids[1]);
+
+  // Verifica ficha individual de cada persona con sus registros unitarios independientes
+  const fichaA = (await call(`/personal/${persA.id}/ficha`, { token })).data;
+  const fichaB = (await call(`/personal/${persB.id}/ficha`, { token })).data;
+  const itemA = fichaA.vestimenta.find((v) => v.id === entregaMasiva.data.ids[0]);
+  const itemB = fichaB.vestimenta.find((v) => v.id === entregaMasiva.data.ids[1]);
+  assert.ok(itemA && itemB);
+  assert.equal(itemA.talla, 'L');
+  assert.equal(itemB.talla, 'M');
+  assert.equal(itemA.prenda_tipo, 'Rescate Técnico');
+  assert.equal(itemA.prenda_sublinea, 'Arnés de Rescate');
+
+  // Usuario restringido a C-01 NO puede entregar masivamente a personal de C-02
+  const blockedEntrega = await call('/vestimenta/masiva', {
+    method: 'POST', token: c1Token,
+    body: { prenda_id: prResc.data.id, personal_ids: [persA.id, persC2.data.id] },
+  });
+  assert.equal(blockedEntrega.status, 403);
+
+  // PDF de ficha de vestimenta personal sigue funcionando con línea y sublínea
+  const pdfVest = await fetch(`${base}/pdf/vestimenta/${persA.id}`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(pdfVest.status, 200);
+  assert.ok(pdfVest.headers.get('content-type').includes('application/pdf'));
+
+  // Eliminar línea limpia la línea y sus sublíneas
+  assert.equal((await call(`/prendas/tipos/${newLinea.data.id}`, { method: 'DELETE', token })).status, 200);
 });

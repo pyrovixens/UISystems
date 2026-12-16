@@ -105,10 +105,18 @@ CREATE TABLE IF NOT EXISTS dotaciones (
   fecha_fin TEXT
 );
 
+CREATE TABLE IF NOT EXISTS prenda_tipos (
+  id BIGSERIAL PRIMARY KEY,
+  nombre TEXT NOT NULL,
+  parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE,
+  orden INTEGER DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS prendas (
   id BIGSERIAL PRIMARY KEY,
   nombre TEXT NOT NULL,
   tipo TEXT,
+  sublinea TEXT,
   descripcion TEXT,
   vida_util_meses INTEGER
 );
@@ -250,6 +258,7 @@ CREATE INDEX IF NOT EXISTS idx_inventario_ubicacion ON inventario(ubicacion);
 CREATE INDEX IF NOT EXISTS idx_dotaciones_unidad ON dotaciones(unidad_id);
 CREATE INDEX IF NOT EXISTS idx_dotaciones_personal ON dotaciones(personal_id);
 CREATE INDEX IF NOT EXISTS idx_dotaciones_cuartel ON dotaciones(cuartel_id);
+CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);
 CREATE INDEX IF NOT EXISTS idx_vestimenta_personal ON vestimenta(personal_id);
 CREATE INDEX IF NOT EXISTS idx_vestimenta_prenda ON vestimenta(prenda_id);
 CREATE INDEX IF NOT EXISTS idx_chequeos_unidad ON chequeos(unidad_id);
@@ -280,6 +289,7 @@ ALTER TABLE unidades ENABLE ROW LEVEL SECURITY;
 ALTER TABLE implementos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventario ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dotaciones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE prendas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE vestimenta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE chequeos ENABLE ROW LEVEL SECURITY;

@@ -272,6 +272,132 @@ export function createApp() {
     res.json({ ok: true });
   }));
 
+  // ---------- Líneas y sublíneas de prendas ----------
+  const listPrendaTiposTree = async () => {
+    const items = await db.all('SELECT * FROM prenda_tipos ORDER BY COALESCE(parent_id, 0) ASC, orden ASC, LOWER(nombre) ASC, id ASC');
+    const lineas = items.filter((x) => !x.parent_id).map((ln) => ({
+      ...ln,
+      sublineas: items.filter((s) => Number(s.parent_id) === Number(ln.id)),
+    }));
+    return { lineas, items };
+  };
+  api.get('/prendas/tipos', can('prendas', 'leer'), wrap(async (req, res) => {
+    res.json(await listPrendaTiposTree());
+  }));
+  api.post('/prendas/tipos', can('prendas', 'escribir'), wrap(async (req, res) => {
+    const nombre = String(req.body.nombre || '').trim();
+    const parentId = req.body.parent_id ? Number(req.body.parent_id) : null;
+    if (!nombre) throw fail(400, 'Ingrese un nombre para la línea o sublínea');
+    if (parentId) {
+      const parent = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', parentId);
+      if (!parent) throw fail(404, 'Línea principal no encontrada');
+      if (parent.parent_id) throw fail(400, 'Solo se permiten dos niveles: línea y sublínea');
+      const dup = await db.get('SELECT id FROM prenda_tipos WHERE parent_id = ? AND LOWER(nombre) = LOWER(?)', parentId, nombre);
+      if (dup) throw fail(409, 'Ya existe una sublínea con ese nombre en esta línea');
+    } else {
+      const dup = await db.get('SELECT id FROM prenda_tipos WHERE parent_id IS NULL AND LOWER(nombre) = LOWER(?)', nombre);
+      if (dup) throw fail(409, 'Ya existe una línea con ese nombre');
+    }
+    const maxOrdRow = parentId
+      ? await db.get('SELECT COALESCE(MAX(orden), -1) AS m FROM prenda_tipos WHERE parent_id = ?', parentId)
+      : await db.get('SELECT COALESCE(MAX(orden), -1) AS m FROM prenda_tipos WHERE parent_id IS NULL');
+    const orden = Number(maxOrdRow?.m ?? -1) + 1;
+    const r = await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', nombre, parentId, orden);
+    const id = Number(r.lastInsertRowid);
+    await audit(req.user, 'crear', 'prendas', id, { tipo_catalogo: parentId ? 'sublinea' : 'linea', nombre, parent_id: parentId });
+    res.status(201).json({ id, nombre, parent_id: parentId, orden });
+  }));
+  api.put('/prendas/tipos/:id', can('prendas', 'modificar'), wrap(async (req, res) => {
+    const cur = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', req.params.id);
+    if (!cur) throw fail(404, 'No encontrado');
+    const nombre = String(req.body.nombre || '').trim();
+    if (!nombre) throw fail(400, 'Ingrese un nombre válido');
+    const dup = cur.parent_id
+      ? await db.get('SELECT id FROM prenda_tipos WHERE parent_id = ? AND LOWER(nombre) = LOWER(?) AND id != ?', cur.parent_id, nombre, cur.id)
+      : await db.get('SELECT id FROM prenda_tipos WHERE parent_id IS NULL AND LOWER(nombre) = LOWER(?) AND id != ?', nombre, cur.id);
+    if (dup) throw fail(409, 'Ya existe otro elemento con ese nombre');
+    await tx(async () => {
+      await db.run('UPDATE prenda_tipos SET nombre = ? WHERE id = ?', nombre, cur.id);
+      if (!cur.parent_id && cur.nombre !== nombre) {
+        await db.run('UPDATE prendas SET tipo = ? WHERE tipo = ?', nombre, cur.nombre);
+      } else if (cur.parent_id && cur.nombre !== nombre) {
+        const parent = await db.get('SELECT nombre FROM prenda_tipos WHERE id = ?', cur.parent_id);
+        if (parent) {
+          await db.run('UPDATE prendas SET sublinea = ? WHERE tipo = ? AND sublinea = ?', nombre, parent.nombre, cur.nombre);
+        }
+      }
+    });
+    await audit(req.user, 'modificar', 'prendas', cur.id, { tipo_catalogo: cur.parent_id ? 'sublinea' : 'linea', antes: cur.nombre, despues: nombre });
+    res.json({ ok: true, id: cur.id, nombre, parent_id: cur.parent_id });
+  }));
+  api.delete('/prendas/tipos/:id', can('prendas', 'borrar'), wrap(async (req, res) => {
+    const cur = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', req.params.id);
+    if (!cur) throw fail(404, 'No encontrado');
+    await db.run('DELETE FROM prenda_tipos WHERE id = ?', cur.id);
+    await audit(req.user, 'borrar', 'prendas', cur.id, { tipo_catalogo: cur.parent_id ? 'sublinea' : 'linea', nombre: cur.nombre });
+    res.json({ ok: true });
+  }));
+
+  // ---------- Entrega masiva / unitaria de vestimenta a múltiples personas ----------
+  api.post('/vestimenta/masiva', can('vestimenta', 'escribir'), wrap(async (req, res) => {
+    const prendaId = Number(req.body.prenda_id);
+    if (!Number.isInteger(prendaId) || prendaId <= 0) throw fail(400, 'Seleccione una prenda del catálogo');
+    const prenda = await db.get('SELECT * FROM prendas WHERE id = ?', prendaId);
+    if (!prenda) throw fail(404, 'Prenda no encontrada');
+
+    const rawList = Array.isArray(req.body.entregas) && req.body.entregas.length
+      ? req.body.entregas
+      : (Array.isArray(req.body.personal_ids) ? req.body.personal_ids.map((pid) => ({ personal_id: pid })) : []);
+
+    const byPerson = new Map();
+    for (const item of rawList) {
+      const pid = Number(item?.personal_id ?? item);
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      if (!byPerson.has(pid)) byPerson.set(pid, typeof item === 'object' && item ? item : { personal_id: pid });
+    }
+    if (!byPerson.size) throw fail(400, 'Seleccione al menos una persona para asignar la prenda');
+
+    const defTalla = req.body.talla != null && String(req.body.talla).trim() !== '' ? String(req.body.talla).trim() : null;
+    const defCantidad = Math.max(1, Number(req.body.cantidad) || 1);
+    const defEntrega = req.body.fecha_entrega ? String(req.body.fecha_entrega).trim() : todayDate(0);
+    const defVenc = req.body.fecha_vencimiento ? String(req.body.fecha_vencimiento).trim() : null;
+    const defEstado = ['bueno', 'regular', 'danado', 'faltante'].includes(req.body.estado) ? req.body.estado : 'bueno';
+
+    for (const pid of byPerson.keys()) {
+      const p = await db.get('SELECT id, cuartel_id FROM personal WHERE id = ?', pid);
+      if (!p) throw fail(404, `Personal N° ${pid} no encontrado`);
+      await assertPersonalInScope(req.user, pid);
+    }
+
+    const ids = await tx(async () => {
+      const created = [];
+      for (const [pid, item] of byPerson.entries()) {
+        const talla = item.talla !== undefined && String(item.talla).trim() !== '' ? String(item.talla).trim() : defTalla;
+        const cantidad = Math.max(1, Number(item.cantidad) || defCantidad);
+        const fechaEntrega = item.fecha_entrega ? String(item.fecha_entrega).trim() : defEntrega;
+        const fechaVenc = item.fecha_vencimiento !== undefined
+          ? (String(item.fecha_vencimiento || '').trim() || null)
+          : defVenc;
+        const estado = ['bueno', 'regular', 'danado', 'faltante'].includes(item.estado) ? item.estado : defEstado;
+        const r = await db.run(
+          'INSERT INTO vestimenta (personal_id, prenda_id, talla, cantidad, fecha_entrega, fecha_vencimiento, estado) VALUES (?,?,?,?,?,?,?)',
+          pid, prendaId, talla, cantidad, fechaEntrega, fechaVenc, estado,
+        );
+        created.push(Number(r.lastInsertRowid));
+      }
+      return created;
+    });
+
+    await audit(req.user, 'crear', 'vestimenta', ids[0] || null, {
+      accion_detalle: 'entrega_masiva',
+      prenda_id: prendaId,
+      prenda: prenda.nombre,
+      personal_ids: [...byPerson.keys()],
+      creados: ids.length,
+    });
+    res.status(201).json({ ok: true, creados: ids.length, ids });
+  }));
+
   // ---------- CRUD genérico ----------
   for (const [name, cfg] of Object.entries(RESOURCES)) {
     const alias = cfg.alias;
@@ -708,6 +834,22 @@ export function createApp() {
       }
     });
     res.json(await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', ambito));
+  }));
+
+  // ---------- Ficha consolidada de personal ----------
+  api.get('/personal/:id/ficha', can('personal', 'leer'), wrap(async (req, res) => {
+    await assertPersonalInScope(req.user, req.params.id);
+    const persona = await db.get(`${RESOURCES.personal.list} WHERE p.id = ?`, req.params.id);
+    if (!persona) throw fail(404, 'Personal no encontrado');
+    const canRead = (m) => !!req.user?.permisos?.[m]?.leer;
+    const vestimenta = canRead('vestimenta')
+      ? await db.all(`${RESOURCES.vestimenta.list} WHERE v.personal_id = ? ORDER BY COALESCE(v.fecha_entrega, '') DESC, v.id DESC`, persona.id)
+      : null;
+    const dotaciones = canRead('dotaciones')
+      ? (await db.all(`${RESOURCES.dotaciones.list} WHERE d.personal_id = ? ORDER BY COALESCE(d.turno, '~'), d.id DESC`, persona.id))
+        .map((r) => sanitizeDotacionRow(r, req.user))
+      : null;
+    res.json({ persona, vestimenta, dotaciones });
   }));
 
   // ---------- Ficha consolidada de unidad ----------
@@ -1573,14 +1715,15 @@ export function createApp() {
     await assertPersonalInScope(req.user, req.params.personalId);
     const p = await db.get('SELECT p.*, c.nombre AS cuartel FROM personal p LEFT JOIN cuarteles c ON c.id = p.cuartel_id WHERE p.id = ?', req.params.personalId);
     if (!p) throw fail(404, 'No encontrado');
-    const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ?', p.id);
+    const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo, pr.sublinea FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ? ORDER BY COALESCE(v.fecha_entrega, \'\') DESC, v.id DESC', p.id);
+    const pdfRows = rows.map((r) => ({ ...r, tipo_completo: [r.tipo, r.sublinea].filter(Boolean).join(' · ') || '-', fecha_vencimiento: r.fecha_vencimiento || 'No aplica' }));
     pdfResponse(res, `vestimenta-${p.id}.pdf`, 'Ficha de Vestimenta Personal', (doc) => {
       kv(doc, [['Nombre', `${p.nombre} ${p.apellido || ''}`], ['RUT', p.rut], ['Rango / Cargo', `${p.rango || '-'} / ${p.cargo || '-'}`], ['Cuartel', p.cuartel]]);
       table(doc, [
-        { header: 'Prenda', key: 'prenda', width: 140 }, { header: 'Tipo', key: 'tipo', width: 70 }, { header: 'Talla', key: 'talla', width: 45 },
-        { header: 'Cant.', key: 'cantidad', width: 40 }, { header: 'Entrega', key: 'fecha_entrega', width: 70 },
-        { header: 'Vence', key: 'fecha_vencimiento', width: 70 }, { header: 'Estado', key: 'estado', width: 80, color: estadoColor },
-      ], rows);
+        { header: 'Prenda', key: 'prenda', width: 130 }, { header: 'Línea / Sublínea', key: 'tipo_completo', width: 95 }, { header: 'Talla', key: 'talla', width: 42 },
+        { header: 'Cant.', key: 'cantidad', width: 38 }, { header: 'Entrega', key: 'fecha_entrega', width: 68 },
+        { header: 'Vence', key: 'fecha_vencimiento', width: 68 }, { header: 'Estado', key: 'estado', width: 74, color: estadoColor },
+      ], pdfRows);
       firmas(doc, ['Recibe conforme', 'Entrega']);
     });
   }));

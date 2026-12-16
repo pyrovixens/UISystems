@@ -258,8 +258,12 @@ export function SearchSelect({ options = [], value, onChange, placeholder = 'Esc
   );
 }
 
-function Field({ f, value, onChange }) {
+function Field({ f, value, onChange, isEdit = false }) {
   const opts = useOptions(f.optionsFrom?.resource, f.optionsFrom?.label || ((r) => r.nombre));
+  const [noAplica, setNoAplica] = useState(() => !!(f.allowNoAplica && isEdit && !value));
+  useEffect(() => {
+    if (value) setNoAplica(false);
+  }, [value]);
   const options = f.options || opts;
   const listId = f.suggestions ? `dl-${f.name}` : undefined;
   const common = {
@@ -267,10 +271,12 @@ function Field({ f, value, onChange }) {
     placeholder: f.placeholder,
     list: listId,
     onChange: (e) => onChange(f.type === 'checkbox' ? (e.target.checked ? 1 : 0) : e.target.value),
-    required: f.required,
+    required: f.required && !noAplica,
   };
   let input;
-  if (f.optionsFrom || f.searchable) {
+  if (f.allowNoAplica && noAplica) {
+    input = <input type="text" value="No aplica" disabled className="input-na" aria-label={`${f.label}: No aplica`} />;
+  } else if (f.optionsFrom || f.searchable) {
     const normOpts = options.map((o) => (typeof o === 'string' ? { value: o, label: o.replaceAll('_', ' ') } : o));
     input = (
       <SearchSelect
@@ -305,7 +311,30 @@ function Field({ f, value, onChange }) {
       </>
     );
   }
-  return <div className={f.type === 'textarea' ? 'full' : ''}><label>{f.label}{f.required && ' *'}</label>{input}</div>;
+  return (
+    <div className={f.type === 'textarea' ? 'full' : ''}>
+      {f.allowNoAplica ? (
+        <div className="field-label-row">
+          <label>{f.label}{f.required && !noAplica && ' *'}</label>
+          <label className="field-na-chk">
+            <input
+              type="checkbox"
+              checked={noAplica}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setNoAplica(checked);
+                if (checked) onChange('');
+              }}
+            />
+            <span>No aplica</span>
+          </label>
+        </div>
+      ) : (
+        <label>{f.label}{f.required && ' *'}</label>
+      )}
+      {input}
+    </div>
+  );
 }
 
 export function FormModal({ title, fields, initial, onSave, onClose }) {
@@ -322,7 +351,7 @@ export function FormModal({ title, fields, initial, onSave, onClose }) {
       <form onSubmit={submit}>
         {err && <div className="error">{err}</div>}
         <div className="form-grid">
-          {fields.map((f) => <Field key={f.name} f={f} value={data[f.name]} onChange={(v) => setData((d) => ({ ...d, [f.name]: v }))} />)}
+          {fields.map((f) => <Field key={f.name} f={f} value={data[f.name]} isEdit={!!initial?.id} onChange={(v) => setData((d) => ({ ...d, [f.name]: v }))} />)}
         </div>
         <div className="foot">
           <button type="button" className="btn" onClick={onClose}>Cancelar</button>
