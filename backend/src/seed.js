@@ -90,9 +90,30 @@ export async function seed({ demo = true } = {}) {
     await ins(dot, u1, p2, 'Día', 'Pitonero', '2026-01-01');
 
     const pr = (n, t, s, ma, mo, v) => ins('INSERT INTO prendas (nombre, tipo, sublinea, marca, modelo, vida_util_meses) VALUES (?,?,?,?,?,?)', n, t, s, ma, mo, v);
-    const chaqueta = await pr('Chaqueta estructural', 'Estructural', 'Chaqueta Estructural', 'Rosenbauer', 'Fire Flex', 60);
+    const chaqueta = await pr('Chaqueta Estructural', 'Estructural', 'Chaqueta Estructural', 'Rosenbauer', 'Fire Flex', 60);
     const casco = await pr('Casco', 'EPP', 'Casco', 'MSA', 'Gallet F1XF', 120);
     const botas = await pr('Botas', 'Calzado', 'Botas', 'Haix', 'Fire Hero 2', 36);
+    const extrasPrendas = [
+      ['Guantes', 'EPP', 'Guantes', 12],
+      ['Protección Ocular', 'EPP', 'Protección Ocular', 24],
+      ['Protección Respiratoria', 'EPP', 'Protección Respiratoria', 60],
+      ['Protección Auditiva', 'EPP', 'Protección Auditiva', 24],
+      ['Arnés', 'EPP', 'Arnés', 60],
+      ['Linterna', 'EPP', 'Linterna', null],
+      ['Botas Estructurales', 'Calzado', 'Botas Estructurales', 36],
+      ['Botas Forestales', 'Calzado', 'Botas Forestales', 36],
+      ['Botín de Seguridad', 'Calzado', 'Botín de Seguridad', 24],
+      ['Zapato de Cuartel', 'Calzado', 'Zapato de Cuartel', 24],
+      ['Pantalón Estructural', 'Estructural', 'Pantalón Estructural', 60],
+      ['Esclavina', 'Estructural', 'Esclavina', 36],
+      ['Suspensores', 'Estructural', 'Suspensores', null],
+      ['Polera', 'Uniforme', 'Polera', null],
+      ['Pantalón de Faena', 'Uniforme', 'Pantalón de Faena', null],
+      ['Parka', 'Uniforme', 'Parka', null],
+      ['Camisa', 'Uniforme', 'Camisa', null],
+      ['Gorro / Jockey', 'Uniforme', 'Gorro / Jockey', null],
+    ];
+    for (const [n, t, s, v] of extrasPrendas) await pr(n, t, s, null, null, v);
     const ves = 'INSERT INTO vestimenta (personal_id, prenda_id, talla, fecha_entrega, fecha_vencimiento) VALUES (?,?,?,?,?)';
     await ins(ves, p1, chaqueta, 'L', '2022-03-01', '2027-03-01');
     await ins(ves, p1, casco, 'U', '2020-01-10', '2030-01-10');
