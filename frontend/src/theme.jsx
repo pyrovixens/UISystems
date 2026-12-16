@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { Modal } from './components/ui.jsx';
+import { Icon } from './components/icons.jsx';
 
 const STORAGE_KEY = 'iup_theme_prefs';
 
@@ -98,8 +99,10 @@ export function PersonalizarPanel() {
       <div>
         <label>Tema de Color</label>
         <div className="seg-group">
-          {[['light', '☀️ Claro'], ['dark', '🌙 Oscuro'], ['auto', '💻 Automático']].map(([v, lbl]) => (
-            <button key={v} type="button" className={`seg-btn${prefs.mode === v ? ' active' : ''}`} onClick={() => update({ mode: v })}>{lbl}</button>
+          {[['light', 'sun', 'Claro'], ['dark', 'moon', 'Oscuro'], ['auto', 'monitor', 'Automático']].map(([v, ico, lbl]) => (
+            <button key={v} type="button" className={`seg-btn${prefs.mode === v ? ' active' : ''}`} onClick={() => update({ mode: v })}>
+              <Icon name={ico} size={14} /> {lbl}
+            </button>
           ))}
         </div>
       </div>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, downloadExcel, openPdf, notifyRevisionesChanged } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
@@ -243,22 +244,22 @@ function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone
           <div className="radio-group" role="radiogroup" aria-label="Tipo de movimiento masivo">
             <label className={`radio-card${tipoDestino === 'ubicacion' ? ' active' : ''}`}>
               <input type="radio" name="tipo_destino" value="ubicacion" checked={tipoDestino === 'ubicacion'} onChange={() => changeTipo('ubicacion')} />
-              <span><b>📦 Misma unidad · Cajonera / Ubicación</b><small className="muted">Agrupa todos en el mismo lugar</small></span>
+              <span><b className="inline-ico-text"><Icon name="box" size={13} /> Misma Unidad · Cajonera / Ubicación</b><small className="muted">Agrupa todos en el mismo lugar</small></span>
             </label>
             <label className={`radio-card${tipoDestino === 'unidad' ? ' active' : ''}`}>
               <input type="radio" name="tipo_destino" value="unidad" checked={tipoDestino === 'unidad'} onChange={() => changeTipo('unidad')} />
-              <span><b>🚒 Otra unidad / vehículo</b><small className="muted">Notifica a Supervisores</small></span>
+              <span><b className="inline-ico-text"><Icon name="truck" size={13} /> Otra Unidad / Vehículo</b><small className="muted">Notifica a Supervisores</small></span>
             </label>
             <label className={`radio-card${tipoDestino === 'cuartel' ? ' active' : ''}`}>
               <input type="radio" name="tipo_destino" value="cuartel" checked={tipoDestino === 'cuartel'} onChange={() => changeTipo('cuartel')} />
-              <span><b>🏢 Otro cuartel</b><small className="muted">Elige cuartel y unidad destino</small></span>
+              <span><b className="inline-ico-text"><Icon name="building" size={13} /> Otro Cuartel</b><small className="muted">Elige cuartel y unidad destino</small></span>
             </label>
           </div>
         </div>
 
         {(tipoDestino === 'unidad' || tipoDestino === 'cuartel') && (
           <div className="info-banner">
-            🔔 Al mover ítems a <b>otra unidad o cuartel</b>, se enviará automáticamente una <b>notificación a los Supervisores</b> y se registrará en Revisión Supervisor para toma de conocimiento.
+            <span className="inline-ico-text"><Icon name="bell" size={14} /> Al mover ítems a <b>otra unidad o cuartel</b>, se enviará automáticamente una <b>notificación a los Supervisores</b> y se registrará en Revisión Supervisor para toma de conocimiento.</span>
           </div>
         )}
 
@@ -570,10 +571,10 @@ function InventarioBoard({ ambito, title, defaults }) {
   const renderActions = (r) => (
     <div className="actions" style={{ justifyContent: 'flex-end' }}>
       {isInv && can('fallas', 'escribir') && (
-        <button className="btn sm" title="Reportar falla" onClick={(e) => { e.stopPropagation(); setFallaItem(r); }}>⚠ Falla</button>
+        <button className="btn sm" title="Reportar falla" onClick={(e) => { e.stopPropagation(); setFallaItem(r); }}><Icon name="alert" size={13} /> Falla</button>
       )}
       {isLocked(r) ? (
-        <span className="badge b-en_revision">🔒 En revisión</span>
+        <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
       ) : (
         <>
           {can(ambito, 'modificar') && <button className="btn sm" onClick={(e) => { e.stopPropagation(); openEdit(r); }}>Editar</button>}
@@ -614,17 +615,17 @@ function InventarioBoard({ ambito, title, defaults }) {
       <div className="page-head">
         <h1>{title} <span className="muted" style={{ fontSize: '0.85rem', fontWeight: 400 }}>({filteredSorted.length})</span></h1>
         <div className="actions">
-          {can(ambito, 'modificar') && <button className="btn" title="Configurar celdas y columnas" onClick={() => setShowConfig(true)}>⚙️ Celdas</button>}
-          {can('reportes') && <button className="btn" title="Exportar inventario completo a PDF" onClick={() => openPdf(pdfPath)}>📄 PDF</button>}
-          <button className="btn" title="Exportar a Excel" onClick={() => downloadExcel(exportPath, `${ambito}.xlsx`)}>📤 Excel</button>
-          {can(ambito, 'escribir') && <button className="btn" title="Importar desde Excel / CSV" onClick={() => setImpExcel(true)}>📥 Importar</button>}
+          {can(ambito, 'modificar') && <button className="btn" title="Configurar celdas y columnas" onClick={() => setShowConfig(true)}><Icon name="settings" size={14} /> Celdas</button>}
+          {can('reportes') && <button className="btn" title="Exportar inventario completo a PDF" onClick={() => openPdf(pdfPath)}><Icon name="fileText" size={14} /> PDF</button>}
+          <button className="btn" title="Exportar a Excel" onClick={() => downloadExcel(exportPath, `${ambito}.xlsx`)}><Icon name="upload" size={14} /> Excel</button>
+          {can(ambito, 'escribir') && <button className="btn" title="Importar desde Excel / CSV" onClick={() => setImpExcel(true)}><Icon name="download" size={14} /> Importar</button>}
           {can(ambito, 'escribir') && <button className="btn primary" onClick={openNew}>+ Nuevo</button>}
         </div>
       </div>
 
       {isInv && user?.cuartel_restringido && (
         <div className="info-banner">
-          🏢 Estás viendo exclusivamente el inventario de tu cuartel asignado: <b>{user.cuartel}</b>.
+          <span className="inline-ico-text"><Icon name="building" size={14} /> Estás viendo exclusivamente el inventario de tu cuartel asignado: <b>{user.cuartel}</b>.</span>
         </div>
       )}
 
@@ -658,7 +659,7 @@ function InventarioBoard({ ambito, title, defaults }) {
               if (groupBy === 'ubicacion') { setGroupBy(''); }
               else { setSortBy('ubicacion'); setSortDir('asc'); setGroupBy('ubicacion'); }
             }}>
-            📦 Por {labelOf('ubicacion', 'Cajonera')}
+            <Icon name="box" size={13} /> Por {labelOf('ubicacion', 'Cajonera')}
           </button>
         </div>
       )}
@@ -707,9 +708,9 @@ function InventarioBoard({ ambito, title, defaults }) {
           </select>
 
           <div className="view-switch" role="group" aria-label="Modo de visualización">
-            <button type="button" className={`view-btn${vista === 'tabla' ? ' active' : ''}`} onClick={() => changeVista('tabla')} title="Vista tabla">📋 Tabla</button>
-            <button type="button" className={`view-btn${vista === 'casillas' ? ' active' : ''}`} onClick={() => changeVista('casillas')} title="Vista casillas">▦ Casillas</button>
-            <button type="button" className={`view-btn${vista === 'extensible' ? ' active' : ''}`} onClick={() => changeVista('extensible')} title="Listado extensible">☰ Extensible</button>
+            <button type="button" className={`view-btn${vista === 'tabla' ? ' active' : ''}`} onClick={() => changeVista('tabla')} title="Vista tabla"><Icon name="table" size={13} /> Tabla</button>
+            <button type="button" className={`view-btn${vista === 'casillas' ? ' active' : ''}`} onClick={() => changeVista('casillas')} title="Vista casillas"><Icon name="grid" size={13} /> Casillas</button>
+            <button type="button" className={`view-btn${vista === 'extensible' ? ' active' : ''}`} onClick={() => changeVista('extensible')} title="Listado extensible"><Icon name="list" size={13} /> Extensible</button>
           </div>
         </div>
       </div>

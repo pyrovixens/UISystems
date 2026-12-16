@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf, notifyRevisionesChanged } from '../api.js';
 import { Badge, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 import { useAuth } from '../auth.jsx';
 
 const TIPOS = [
@@ -239,12 +240,12 @@ export function Revisiones() {
       {!isSupervisor && (
         <div className="card" style={{ marginTop: 16 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
-            <h3 style={{ margin: 0 }}>🔔 Avisos de cambio de estatus ({unreadNotifs.length})</h3>
+            <h3 style={{ margin: 0 }} className="heading-ico"><Icon name="bell" size={15} /> Avisos de Cambio de Estatus ({unreadNotifs.length})</h3>
             {unreadNotifs.length > 0 && (
-              <button className="btn sm" onClick={marcarLeidas}>Marcar todos como leídos ({unreadNotifs.length})</button>
+              <button className="btn sm" onClick={marcarLeidas}>Marcar Todos como Leídos ({unreadNotifs.length})</button>
             )}
           </div>
-          {!unreadNotifs.length && <p className="muted" style={{ margin: 0 }}>Sin avisos nuevos por el momento ✅</p>}
+          {!unreadNotifs.length && <p className="muted" style={{ margin: 0 }}>Sin avisos nuevos por el momento.</p>}
           {unreadNotifs.map((n) => (
             <div key={n.id} className={`alert anim-item ${n.estado_nuevo === 'observado' ? 'alta' : n.estado_nuevo === 'revisado' ? 'baja' : 'media'}${leavingIds.has(n.id) ? ' notif-leaving' : ''}`}>
               <div className="t">
@@ -310,9 +311,9 @@ function RevisionDetalleModal({ rv, canReview, onClose, onUpdated }) {
         <button className="btn" onClick={() => close()}>Cerrar</button>
         {canReview && (
           <>
-            <button className="btn" disabled={saving} onClick={() => marcar('en_revision')}>👁️ En Revisión</button>
-            <button className="btn danger" disabled={saving} onClick={() => marcar('observado')}>⚠️ Observar</button>
-            <button className="btn primary" disabled={saving} onClick={() => marcar('revisado')}>✅ Aprobar / Revisado</button>
+            <button className="btn" disabled={saving} onClick={() => marcar('en_revision')}><Icon name="eye" size={14} /> En Revisión</button>
+            <button className="btn danger" disabled={saving} onClick={() => marcar('observado')}><Icon name="alert" size={14} /> Observar</button>
+            <button className="btn primary" disabled={saving} onClick={() => marcar('revisado')}><Icon name="checkCircle" size={14} /> Aprobar / Revisado</button>
           </>
         )}
       </>}>

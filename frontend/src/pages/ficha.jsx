@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf, downloadExcel } from '../api.js';
 import { Badge, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 import { NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
@@ -81,10 +82,10 @@ export function UnidadFicha() {
             <button className="btn primary" title="Reportar falla" onClick={() => setNuevaFalla({ unidadId: u.id })}>+ Falla</button>
           )}
           {can('inventario', 'leer') && (
-            <button className="btn" title="Exportar inventario a Excel" onClick={() => downloadExcel(`/inventario/exportar?unidad_id=${u.id}`, `inventario-${u.codigo || u.id}.xlsx`)}>📤 Excel</button>
+            <button className="btn" title="Exportar inventario a Excel" onClick={() => downloadExcel(`/inventario/exportar?unidad_id=${u.id}`, `inventario-${u.codigo || u.id}.xlsx`)}><Icon name="upload" size={14} /> Excel</button>
           )}
           {can('inventario', 'escribir') && (
-            <button className="btn" title="Importar inventario desde Excel" onClick={() => setImpExcel(true)}>📥 Importar</button>
+            <button className="btn" title="Importar inventario desde Excel" onClick={() => setImpExcel(true)}><Icon name="download" size={14} /> Importar</button>
           )}
           {can('reportes') && (
             <>
@@ -157,7 +158,7 @@ export function UnidadFicha() {
                       <div className="actions" style={{ justifyContent: 'flex-end' }}>
                         {can('fallas', 'escribir') && (
                           <button className="btn sm" title="Reportar falla" onClick={() => setNuevaFalla({ unidadId: u.id, inventarioId: it.id, categoria: it.categoria })}>
-                            ⚠ Falla
+                            <Icon name="alert" size={13} /> Falla
                           </button>
                         )}
                       </div>
@@ -188,7 +189,7 @@ export function UnidadFicha() {
                     <div className="actions" style={{ justifyContent: 'flex-end' }}>
                       {can('reportes') && <button className="btn sm" onClick={() => openPdf(`/falla/${f.id}`)}>PDF</button>}
                       {!can('revisiones', 'modificar') && f.en_revision_supervisor ? (
-                        <span className="badge b-en_revision">🔒 En revisión</span>
+                        <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
                       ) : (
                         can('fallas', 'modificar') && <button className="btn sm" onClick={() => setGestionFalla(f)}>Gestionar</button>
                       )}

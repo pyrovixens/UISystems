@@ -5,6 +5,7 @@ import './styles.css';
 import { AuthProvider, useAuth } from './auth.jsx';
 import { ThemeProvider, useTheme, PersonalizarModal } from './theme.jsx';
 import { UiProvider, Badge, Modal } from './components/ui.jsx';
+import { Icon } from './components/icons.jsx';
 import { api, notifyRevisionesChanged } from './api.js';
 import { Cuarteles, Unidades, Dotaciones, Reglas } from './pages/crud.jsx';
 import { Personal, Prendas, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
@@ -51,10 +52,10 @@ function MiningIcon({ size = 26 }) {
 }
 
 const RAZON_LOGIN = {
-  inactividad: { cls: 'warn', msg: '⏱️ Tu sesión se cerró por inactividad. Vuelve a iniciar sesión.' },
-  reinicio: { cls: 'info', msg: '🔄 Inicia sesión nuevamente para continuar.' },
-  expirada: { cls: 'warn', msg: '🔒 Tu sesión expiró. Inicia sesión nuevamente.' },
-  cerrada: { cls: 'info', msg: '✓ Sesión cerrada correctamente.' },
+  inactividad: { cls: 'warn', msg: 'Tu sesión se cerró por inactividad. Vuelve a iniciar sesión.' },
+  reinicio: { cls: 'info', msg: 'Inicia sesión nuevamente para continuar.' },
+  expirada: { cls: 'warn', msg: 'Tu sesión expiró. Inicia sesión nuevamente.' },
+  cerrada: { cls: 'info', msg: 'Sesión cerrada correctamente.' },
 };
 
 function Login() {
@@ -112,10 +113,10 @@ function Login() {
               onChange={(e) => setF({ ...f, password: e.target.value })}
             />
             <button type="button" className="pw-toggle" onClick={() => setShowPw((v) => !v)} title={showPw ? 'Ocultar contraseña' : 'Mostrar contraseña'} aria-label="Mostrar u ocultar contraseña">
-              {showPw ? '🙈' : '👁'}
+              <Icon name={showPw ? 'eyeOff' : 'eye'} size={16} />
             </button>
           </div>
-          {capsOn && <div className="caps-warn">⚠️ Bloq Mayús (Caps Lock) activado</div>}
+          {capsOn && <div className="caps-warn"><Icon name="alert" size={14} /> Bloq Mayús (Caps Lock) activado</div>}
         </div>
         <button className="btn primary" disabled={submitting} style={{ width: '100%', padding: 10 }}>
           {submitting ? 'Verificando…' : 'Ingresar'}
@@ -282,20 +283,20 @@ function Layout() {
         <div className="topbar">
           <div className="topbar-left">
             <button className="menu-btn" onClick={toggleSidebar} title={collapsed ? 'Mostrar menú lateral' : 'Esconder menú lateral'} aria-label="Mostrar u ocultar menú lateral">
-              {collapsed ? '☰' : '☰'}
+              <Icon name="menu" size={18} />
             </button>
             <span className="topbar-brand"><MiningIcon size={24} /><span>IUP <span>Sistema</span></span></span>
           </div>
           <div className="topbar-right">
             <button type="button" className="btn sm icon-btn" onClick={toggleMode} title={resolved === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} aria-label="Cambiar modo claro u oscuro">
-              {resolved === 'dark' ? '☀️' : '🌙'}
+              <Icon name={resolved === 'dark' ? 'sun' : 'moon'} size={16} />
             </button>
             <button type="button" className="btn sm icon-btn" onClick={() => setShowTheme(true)} title="Personalizar apariencia" aria-label="Personalizar apariencia">
-              🎨
+              <Icon name="sliders" size={16} />
             </button>
             <div className="notif-anchor" ref={notifRef}>
               <button type="button" className="btn sm" onClick={toggleNotifs} title="Avisos de Estatus" aria-expanded={showNotifs}>
-                🔔 {notifs.no_leidas > 0 && <span className="pill-count">{notifs.no_leidas}</span>}
+                <Icon name="bell" size={15} /> {notifs.no_leidas > 0 && <span className="pill-count">{notifs.no_leidas}</span>}
               </button>
               {showNotifs && (
                 <div className={`notif-popover${closingNotifs ? ' closing' : ''}`} role="dialog" aria-label="Avisos de Estatus">
@@ -311,7 +312,7 @@ function Layout() {
                     </div>
                   </div>
                   <div className="notif-pop-body">
-                    {!unreadNotifs.length && <p className="muted" style={{ margin: '0.6rem', textAlign: 'center', fontSize: '0.82rem' }}>Sin avisos nuevos ✅</p>}
+                    {!unreadNotifs.length && <p className="muted" style={{ margin: '0.6rem', textAlign: 'center', fontSize: '0.82rem' }}>Sin avisos nuevos.</p>}
                     {unreadNotifs.map((n) => (
                       <div key={n.id} className={`notif-item ${n.estado_nuevo === 'observado' ? 'alta' : n.estado_nuevo === 'revisado' ? 'baja' : 'media'}${leavingIds.has(n.id) ? ' notif-leaving' : ''}`}>
                         <div style={{ minWidth: 0 }}>
@@ -327,16 +328,16 @@ function Layout() {
               )}
             </div>
             {user?.cuartel_restringido && user?.cuartel && (
-              <span className="badge b-en_revision" title="Tu cuenta está asignada exclusivamente a este cuartel">🏢 {user.cuartel}</span>
+              <span className="badge b-en_revision" title="Tu cuenta está asignada exclusivamente a este cuartel"><Icon name="building" size={12} /> {user.cuartel}</span>
             )}
-            <NavLink to="/perfil" className="topbar-user">👤 {user.nombre || user.username} <span className="muted rol-tag">· {user.rol}</span></NavLink>
+            <NavLink to="/perfil" className="topbar-user"><Icon name="user" size={15} /> {user.nombre || user.username} <span className="muted rol-tag">· {user.rol}</span></NavLink>
             <button className="btn sm" onClick={logout}>Salir</button>
           </div>
         </div>
         <div className="content">
           {clavePorDefecto && (
             <div className={`error anim-banner${leavingClaveBanner ? ' notif-leaving' : ''}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span>⚠️ Estás usando la contraseña inicial por defecto. Por seguridad, cámbiala en <NavLink to="/perfil" className="link-primary">Mi Perfil</NavLink>.</span>
+              <span className="inline-ico-text"><Icon name="alert" size={15} /> Estás usando la contraseña inicial por defecto. Por seguridad, cámbiala en <NavLink to="/perfil" className="link-primary">Mi Perfil</NavLink>.</span>
               <button type="button" className="icon-close sm" onClick={dismissClaveBanner} aria-label="Cerrar aviso">×</button>
             </div>
           )}
@@ -360,7 +361,7 @@ function Layout() {
           <div className="idle-overlay" role="alertdialog" aria-modal="true" aria-labelledby="idle-title">
             <div className={`idle-card${urgent ? ' urgent' : ''}`}>
               <div className="idle-head">
-                <span className="idle-icon" aria-hidden="true">⏱️</span>
+                <span className="idle-icon" aria-hidden="true"><Icon name="clock" size={20} /></span>
                 <div>
                   <h2 id="idle-title">Tu sesión se cerrará por inactividad</h2>
                   <p className="muted" style={{ margin: '2px 0 0', fontSize: '0.82rem' }}>
@@ -375,9 +376,9 @@ function Layout() {
                 </div>
               </div>
               <div className="idle-actions">
-                <button type="button" className="btn" disabled={keepingAlive} onClick={() => logout('manual')}>Cerrar sesión</button>
+                <button type="button" className="btn" disabled={keepingAlive} onClick={() => logout('manual')}>Cerrar Sesión</button>
                 <button type="button" className="btn primary" autoFocus disabled={keepingAlive} onClick={keepAlive}>
-                  {keepingAlive ? 'Manteniendo…' : '✓ Mantener sesión abierta'}
+                  {keepingAlive ? 'Manteniendo…' : <><Icon name="check" size={14} /> Mantener Sesión Abierta</>}
                 </button>
               </div>
             </div>

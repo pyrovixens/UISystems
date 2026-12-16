@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useRef } f
 import { useSearchParams } from 'react-router-dom';
 import { api, notifyRevisionesChanged } from '../api.js';
 import { useAuth } from '../auth.jsx';
+import { Icon } from './icons.jsx';
 
 const UiCtx = createContext(null);
 const ModalCloseCtx = createContext(null);
@@ -579,7 +580,7 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
                   <div className="actions" style={{ justifyContent: 'flex-end' }}>
                     {rowActions?.(r, load)}
                     {isLocked?.(r) ? (
-                      <span className="badge b-en_revision">🔒 En revisión</span>
+                      <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
                     ) : (
                       <>
                         {can(modulo, 'modificar') && <button className="btn sm" onClick={() => setEdit(r)}>Editar</button>}

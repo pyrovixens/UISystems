@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, openPdf, notifyFallasChanged, notifyRevisionesChanged } from '../api.js';
 import { Badge, Modal, useOptions, FormModal, useUi, formatLabel } from './ui.jsx';
+import { Icon } from './icons.jsx';
 import { useAuth } from '../auth.jsx';
 
 export const CATEGORIAS = ['herramienta', 'epp', 'comunicaciones', 'medico', 'vehiculo', 'mobiliario', 'otro'];
@@ -115,7 +116,7 @@ export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initia
             <div className="full">
               <div className={`sugerencia-box ${impactoEstado || ''}`}>
                 <div className="sug-head">
-                  <span>💡 Medida sugerida automática</span>
+                  <span className="inline-ico-text"><Icon name="info" size={14} /> Medida Sugerida Automática</span>
                   {impactoEstado && <Badge v={impactoEstado} />}
                 </div>
                 <div>{sugerencia.medida}</div>
@@ -301,7 +302,7 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
         <>
           {!!items.length && (
             <span className="chk-foot-stat">
-              ✓ {verificadosCount}/{items.length} revisados{novedadesCount > 0 ? ` · ${novedadesCount} nov.` : ''}
+              {verificadosCount}/{items.length} revisados{novedadesCount > 0 ? ` · ${novedadesCount} nov.` : ''}
             </span>
           )}
           <button className="btn" onClick={onClose}>Cancelar</button>
@@ -360,7 +361,7 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
         <div className="chk-toolbar">
           <div className="chk-prog-wrap">
             <div className="chk-prog-meta">
-              <b>✓ {verificadosCount}/{items.length}</b>
+              <b>{verificadosCount}/{items.length}</b>
               <span className="muted">({pct}%)</span>
               {novedadesCount > 0 && <span className="chk-pill warn">{novedadesCount} nov.</span>}
               {cambiosUbCount > 0 && <span className="chk-pill info">{cambiosUbCount} caj.</span>}
@@ -373,7 +374,7 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
               <button type="button" className={filtroVista === 'pendientes' ? 'active' : ''} onClick={() => setFiltroVista('pendientes')}>Pend. ({items.length - verificadosCount})</button>
               <button type="button" className={filtroVista === 'novedades' ? 'active' : ''} onClick={() => setFiltroVista('novedades')}>Nov. ({novedadesCount})</button>
             </div>
-            <button type="button" className="btn sm primary" onClick={marcarTodoOk}>✓ Todo OK</button>
+            <button type="button" className="btn sm primary" onClick={marcarTodoOk}><Icon name="check" size={13} /> Todo OK</button>
             {verificadosCount > 0 && <button type="button" className="btn sm" onClick={desmarcarTodo}>Limpiar</button>}
           </div>
         </div>
@@ -408,8 +409,8 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
               <Fragment key={it.inventario_id}>
                 {showGrp && (
                   <div className="chk-group-head">
-                    <span>📦 {grpName} <small className="muted">({grpDone}/{grpItems.length})</small></span>
-                    <button type="button" className="chk-grp-btn" onClick={() => marcarGrupoOk(grpName)}>✓ Grupo OK</button>
+                    <span className="inline-ico-text"><Icon name="box" size={13} /> {grpName} <small className="muted">({grpDone}/{grpItems.length})</small></span>
+                    <button type="button" className="chk-grp-btn" onClick={() => marcarGrupoOk(grpName)}>Grupo OK</button>
                   </div>
                 )}
                 <div className={`chk-item ${rowTone}`}>
@@ -420,11 +421,11 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
                     <div className="chk-info" onClick={() => toggleVerificado(it.inventario_id)}>
                       <div className="chk-name">{it.implemento}</div>
                       <div className="chk-sub">
-                        <span>{it.categoria}</span>
+                        <span>{formatLabel(it.categoria)}</span>
                         {(!agruparCaj || orden !== 'ubicacion' || cambioUb) && (
-                          <span className={cambioUb ? 'chk-ub-chg' : ''}>· 📍 {it.ubicacion || 'Sin caj.'}</span>
+                          <span className={`inline-ico-text${cambioUb ? ' chk-ub-chg' : ''}`}>· <Icon name="mapPin" size={11} /> {it.ubicacion || 'Sin caj.'}</span>
                         )}
-                        {it.observacion?.trim() && <span className="chk-obs-tag">· 💬 {it.observacion.trim()}</span>}
+                        {it.observacion?.trim() && <span className="chk-obs-tag inline-ico-text">· <Icon name="message" size={11} /> {it.observacion.trim()}</span>}
                       </div>
                     </div>
                     <div className="chk-controls">
@@ -461,7 +462,7 @@ export function NuevoChequeoModal({ tipo, initialUnidadId = '', onClose, onDone 
                         title="Cajonera / Observación"
                         aria-label="Editar cajonera u observación"
                       >
-                        ✎
+                        <Icon name="edit" size={13} />
                       </button>
                     </div>
                   </div>
@@ -526,8 +527,8 @@ export function VerChequeoModal({ c, onClose }) {
             <td data-label="Dif." style={{ color: dif ? 'var(--danger)' : undefined }}>{dif}</td><td data-label="Estado"><Badge v={d.estado} /></td><td data-label="Obs.">{d.observacion || '-'}</td></tr>;
         })}</tbody>
       </table></div>
-      {!!c.fallas.length && <><h3>Fallas detectadas</h3>{c.fallas.map((f) => (
-        <div key={f.id} className={`alert ${f.severidad}`}><div className="t"><Badge v={f.severidad} /> {f.titulo}</div><div className="d">👉 {f.medida_sugerida}</div></div>))}</>}
+      {!!c.fallas.length && <><h3>Fallas Detectadas</h3>{c.fallas.map((f) => (
+        <div key={f.id} className={`alert ${f.severidad}`}><div className="t"><Badge v={f.severidad} /> {f.titulo}</div><div className="d">{f.medida_sugerida}</div></div>))}</>}
     </Modal>
   );
 }

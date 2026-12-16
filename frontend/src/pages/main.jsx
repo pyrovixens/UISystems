@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf, notifyFallasChanged } from '../api.js';
 import { Badge, Modal, SearchInput, useOptions, FormModal, useUi, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 import { SEVERIDADES, NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { PersonalizarPanel } from '../theme.jsx';
 import { useAuth } from '../auth.jsx';
@@ -61,13 +62,13 @@ export function Dashboard() {
       </div>
       <div className="dash-grid">
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>⚠️ Alertas y Medidas Sugeridas ({d.alertas.length})</h3>
-          {!d.alertas.length && <p className="muted">Sin alertas. Todo en orden ✅</p>}
+          <h3 style={{ marginTop: 0 }} className="heading-ico"><Icon name="alert" size={16} /> Alertas y Medidas Sugeridas ({d.alertas.length})</h3>
+          {!d.alertas.length && <p className="muted">Sin alertas. Todo en orden.</p>}
           {d.alertas.map((a, i) => {
             const to = alertTarget(a);
             const inner = <>
               <div className="t"><Badge v={a.nivel} /> {a.titulo}</div>
-              <div className="d">👉 {a.detalle}</div>
+              <div className="d">{a.detalle}</div>
             </>;
             return to
               ? <Link key={i} to={to} className={`alert ${a.nivel} clickable`}>{inner}</Link>
@@ -268,7 +269,7 @@ export function Fallas() {
               <td className="actions-cell"><div className="actions" style={{ justifyContent: 'flex-end' }}>
                 {can('reportes') && <button className="btn sm" onClick={() => openPdf(`/falla/${f.id}`)}>PDF</button>}
                 {!can('revisiones', 'modificar') && f.en_revision_supervisor ? (
-                  <span className="badge b-en_revision">🔒 En revisión</span>
+                  <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
                 ) : (
                   <>
                     {can('fallas', 'modificar') && <button className="btn sm" onClick={() => setGestion(f)}>Gestionar</button>}
@@ -393,8 +394,8 @@ export function Roles() {
               <td data-label="Descripción">{r.descripcion || '-'}</td>
               <td data-label="Alcance">
                 {r.acceso_global
-                  ? <span className="badge b-operativa">🌐 Todos los cuarteles</span>
-                  : <span className="badge">🏢 Cuartel asignado</span>}
+                  ? <span className="badge b-operativa"><Icon name="globe" size={12} /> Todos los Cuarteles</span>
+                  : <span className="badge"><Icon name="building" size={12} /> Cuartel Asignado</span>}
               </td>
               <td data-label="Usuarios">{r.usuarios}</td>
               <td data-label="Ramas">
@@ -442,7 +443,7 @@ export function Roles() {
                 checked={!!(edit.sistema || edit.acceso_global)}
                 onChange={(e) => setEdit({ ...edit, acceso_global: e.target.checked, _globalTouched: true })}
               />
-              <span><b>🌐 Acceso global a todos los cuarteles e Inventario General</b> (sin restricción por cuartel — ej. Administrador, Supervisor, ADC)</span>
+              <span><b>Acceso global a todos los cuarteles e Inventario General</b> (sin restricción por cuartel — ej. Administrador, Supervisor, ADC)</span>
             </label>
           </div>
           {edit.sistema ? <p className="muted" style={{ fontSize: '0.8rem', marginBottom: 4 }}>El nombre y descripción de este rol principal se pueden cambiar libremente; la rama Administración, el acceso global y permisos sobre "roles" se mantienen protegidos para evitar bloqueos.</p> : null}
@@ -475,9 +476,9 @@ export function Roles() {
 
           {!readOnly && (
             <div className="actions" style={{ marginTop: 10 }}>
-              <button type="button" className="btn sm" onClick={() => setAllPerms(true)}>☑ Marcar todas</button>
-              <button type="button" className="btn sm" onClick={() => setAllPerms(false)}>☐ Desmarcar todas</button>
-              <button type="button" className="btn sm" onClick={setSoloLectura}>👁 Solo lectura</button>
+              <button type="button" className="btn sm" onClick={() => setAllPerms(true)}><Icon name="checkSquare" size={13} /> Marcar Todas</button>
+              <button type="button" className="btn sm" onClick={() => setAllPerms(false)}><Icon name="square" size={13} /> Desmarcar Todas</button>
+              <button type="button" className="btn sm" onClick={setSoloLectura}><Icon name="eye" size={13} /> Solo Lectura</button>
             </div>
           )}
           <div className="table-wrap" style={{ marginTop: 8 }}>
@@ -536,9 +537,9 @@ export function Usuarios() {
             <td data-label="Rol">{r.rol || '-'}</td>
             <td data-label="Cuartel">
               {r.acceso_global
-                ? <span className="badge b-operativa">🌐 Global{r.cuartel ? ` · ${r.cuartel}` : ''}</span>
+                ? <span className="badge b-operativa"><Icon name="globe" size={12} /> Global{r.cuartel ? ` · ${r.cuartel}` : ''}</span>
                 : r.cuartel
-                  ? <span className="badge b-en_revision">🏢 {r.cuartel}</span>
+                  ? <span className="badge b-en_revision"><Icon name="building" size={12} /> {r.cuartel}</span>
                   : <span className="muted">Sin asignar</span>}
             </td>
             <td data-label="Activo">{r.activo ? 'Sí' : 'No'}</td>
@@ -652,7 +653,7 @@ export function Perfil() {
           </form>
         </div>
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>🎨 Apariencia y Personalización</h3>
+          <h3 style={{ marginTop: 0 }} className="heading-ico"><Icon name="sliders" size={16} /> Apariencia y Personalización</h3>
           <PersonalizarPanel />
         </div>
       </div>

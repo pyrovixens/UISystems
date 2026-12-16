@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, SearchSelect, useModalClose, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 
 function ModalCancelBtn({ label = 'Cancelar' }) {
   const close = useModalClose();
@@ -234,7 +235,7 @@ export function TipoPrendaTreeSelect({
                 style={{ width: '100%', justifyContent: 'center' }}
                 onClick={() => { setOpen(false); onManage(); }}
               >
-                📂 Gestionar líneas y sublíneas
+                <Icon name="layers" size={13} /> Gestionar Líneas y Sublíneas
               </button>
             </div>
           )}
@@ -846,8 +847,8 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
               <span className="badge b-operativa">{selCount} seleccionado{selCount === 1 ? '' : 's'}</span>
             </div>
             <div className="actions">
-              <button type="button" className="btn sm" onClick={selectAllVisible}>☑ Marcar visibles ({visiblePersonal.length})</button>
-              {selCount > 0 && <button type="button" className="btn sm" onClick={clearSelection}>☐ Limpiar</button>}
+              <button type="button" className="btn sm" onClick={selectAllVisible}><Icon name="checkSquare" size={13} /> Marcar Visibles ({visiblePersonal.length})</button>
+              {selCount > 0 && <button type="button" className="btn sm" onClick={clearSelection}><Icon name="square" size={13} /> Limpiar</button>}
             </div>
           </div>
 
@@ -923,7 +924,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
           </span>
           <ModalCancelBtn />
           <button className="btn primary" disabled={saving || !prendaId || selCount === 0}>
-            {saving ? 'Entregando…' : `✓ Entregar a ${selCount} persona${selCount === 1 ? '' : 's'}`}
+            {saving ? 'Entregando…' : <><Icon name="check" size={14} /> Entregar a {selCount} persona{selCount === 1 ? '' : 's'}</>}
           </button>
         </div>
       </form>
@@ -1025,7 +1026,7 @@ export function Prendas() {
       <div className="page-head">
         <h1>Catálogo de Prendas <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
         <div className="actions">
-          <button type="button" className="btn" onClick={() => setManageTipos(true)}>📂 Líneas y Sublíneas</button>
+          <button type="button" className="btn" onClick={() => setManageTipos(true)}><Icon name="layers" size={14} /> Líneas y Sublíneas</button>
           {can('prendas', 'escribir') && (
             <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva Prenda</button>
           )}
@@ -1076,7 +1077,7 @@ export function Prendas() {
                   <div className="actions" style={{ justifyContent: 'flex-end' }}>
                     {can('vestimenta', 'escribir') && (
                       <button type="button" className="btn sm" title="Entregar esta prenda a uno o varios integrantes del personal" onClick={() => setEntregarPrenda(r)}>
-                        🧥 Entregar
+                        <Icon name="packageCheck" size={13} /> Entregar
                       </button>
                     )}
                     {can('prendas', 'modificar') && <button type="button" className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
@@ -1216,7 +1217,7 @@ export function Personal() {
               className={`btn${selectedIds.size ? ' primary' : ''}`}
               onClick={() => setEntregarModal(true)}
             >
-              🧥 {selectedIds.size ? `Entregar Prenda (${selectedIds.size})` : 'Entregar Prenda a Varios'}
+              <Icon name="packageCheck" size={14} /> {selectedIds.size ? `Entregar Prenda (${selectedIds.size})` : 'Entregar Prenda a Varios'}
             </button>
           )}
           {can('personal', 'escribir') && (
@@ -1239,7 +1240,7 @@ export function Personal() {
         <div className="bulk-bar">
           <span><b>{selectedIds.size}</b> persona{selectedIds.size === 1 ? '' : 's'} marcada{selectedIds.size === 1 ? '' : 's'}</span>
           <div className="actions">
-            <button type="button" className="btn sm primary" onClick={() => setEntregarModal(true)}>🧥 Entregar Prenda (Unitaria por Ficha)</button>
+            <button type="button" className="btn sm primary" onClick={() => setEntregarModal(true)}><Icon name="packageCheck" size={13} /> Entregar Prenda (Unitaria por Ficha)</button>
             <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>Limpiar Selección</button>
           </div>
         </div>
@@ -1626,7 +1627,7 @@ export function Vestimenta() {
         <div className="actions">
           {can('vestimenta', 'escribir') && (
             <>
-              <button type="button" className="btn primary" onClick={() => setMasivaOpen(true)}>🧥 + Entregar a Varios</button>
+              <button type="button" className="btn primary" onClick={() => setMasivaOpen(true)}><Icon name="packageCheck" size={14} /> Entregar a Varios</button>
               <button type="button" className="btn" onClick={() => setEdit({ cantidad: 1, estado: 'nuevo', fecha_entrega: todayIso(), ...(personalId ? { personal_id: personalId } : {}) })}>+ Individual</button>
             </>
           )}

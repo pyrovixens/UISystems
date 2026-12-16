@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { CrudPage, Badge, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
 import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { openPdf, downloadExcel } from '../api.js';
@@ -52,8 +53,8 @@ export function Implementos() {
   return <>
     <CrudPage resource="implementos" title="Inventario General" defaults={{ categoria: 'herramienta' }} refreshKey={rev}
       headerActions={<>
-        <button className="btn" onClick={() => downloadExcel(`/implementos/exportar${cat ? '?categoria=' + encodeURIComponent(cat) : ''}`, 'implementos.xlsx')}>📤 Exportar Excel</button>
-        {can('implementos', 'escribir') && <button className="btn" onClick={() => setImpExcel(true)}>📥 Importar Excel</button>}
+        <button className="btn" onClick={() => downloadExcel(`/implementos/exportar${cat ? '?categoria=' + encodeURIComponent(cat) : ''}`, 'implementos.xlsx')}><Icon name="upload" size={14} /> Exportar Excel</button>
+        {can('implementos', 'escribir') && <button className="btn" onClick={() => setImpExcel(true)}><Icon name="download" size={14} /> Importar Excel</button>}
       </>}
       filters={[{ name: 'categoria', label: 'Categoría', options: CATEGORIAS }]}
       columns={[{ key: 'codigo', label: 'Código' }, { key: 'nombre', label: 'Nombre' }, { key: 'categoria', label: 'Categoría', render: (r) => formatLabel(r.categoria) },
@@ -77,8 +78,8 @@ export function Inventario() {
     <CrudPage resource="inventario" title="Inventario por Unidad" defaults={{ cantidad_esperada: 1, cantidad_actual: 1, estado: 'bueno' }} refreshKey={rev}
       isLocked={(r) => !can('revisiones', 'modificar') && !!r.en_revision_supervisor}
       headerActions={<>
-        <button className="btn" onClick={() => downloadExcel(`/inventario/exportar${qs ? '?' + qs : ''}`, 'inventario.xlsx')}>📤 Exportar Excel</button>
-        {can('inventario', 'escribir') && <button className="btn" onClick={() => setImpExcel(true)}>📥 Importar Excel</button>}
+        <button className="btn" onClick={() => downloadExcel(`/inventario/exportar${qs ? '?' + qs : ''}`, 'inventario.xlsx')}><Icon name="upload" size={14} /> Exportar Excel</button>
+        {can('inventario', 'escribir') && <button className="btn" onClick={() => setImpExcel(true)}><Icon name="download" size={14} /> Importar Excel</button>}
       </>}
       filters={[
         { name: 'unidad_id', label: 'Unidad', optionsFrom: { resource: 'unidades' } },

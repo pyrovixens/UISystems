@@ -430,7 +430,13 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
 .stepper button:active { background: var(--panel-hover); transform: scale(.96); }
 .stepper input { width: 4.2rem; text-align: center; min-height: 2.35rem; padding: 0.3rem; }
 
-.badge { display: inline-block; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.73rem; font-weight: 600; background: var(--borde); color: var(--texto-2); white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 0.28rem; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.73rem; font-weight: 600; background: var(--borde); color: var(--texto-2); white-space: nowrap; vertical-align: middle; }
+.ui-ico { display: inline-block; flex-shrink: 0; vertical-align: -0.15em; opacity: 0.88; }
+.inline-ico-text { display: inline-flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+.heading-ico { display: flex; align-items: center; gap: 0.42rem; }
+.btn .ui-ico, .seg-btn .ui-ico, .view-btn .ui-ico, .quick-chip .ui-ico { opacity: 0.86; }
+.seg-btn, .view-btn, .quick-chip, .topbar-user, .caps-warn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
+.topbar-user, .caps-warn { justify-content: flex-start; }
 .b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno { background: var(--verde-bg); color: var(--verde); }
 .b-nuevo { background: var(--info-pill-bg); color: var(--info); }
 .b-con_observaciones, .b-regular, .b-media, .b-en_reparacion, .b-actualizar, .b-observado, .b-licencia { background: var(--ambar-bg); color: var(--ambar); }

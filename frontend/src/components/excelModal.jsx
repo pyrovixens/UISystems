@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { downloadExcel, uploadExcel, notifyRevisionesChanged } from '../api.js';
 import { Badge, Modal, useOptions, useUi, formatLabel } from './ui.jsx';
+import { Icon } from './icons.jsx';
 import { useAuth } from '../auth.jsx';
 
 export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', onClose, onDone }) {
@@ -90,7 +91,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
       <div className="info-banner" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         <span>Sube un archivo <b>.xlsx</b> o <b>.csv</b> para cargar o actualizar muchos registros de una vez. Puedes descargar la plantilla lista para completar.</span>
         <button type="button" className="btn sm" onClick={() => downloadExcel(`/${tipo}/plantilla`, `plantilla-${tipo}.xlsx`)}>
-          📥 Descargar plantilla .xlsx
+          <Icon name="download" size={14} /> Descargar Plantilla .xlsx
         </button>
       </div>
 
@@ -141,7 +142,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
         tabIndex={0}
         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && fileRef.current?.click()}
       >
-        <div style={{ fontSize: '1.6rem' }}>📊</div>
+        <div className="muted" style={{ display: 'inline-flex', padding: 6 }}><Icon name="fileSheet" size={26} /></div>
         {file
           ? <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
               <span><b>{file.name}</b> <span className="muted">({(file.size / 1024).toFixed(1)} KB)</span></span>

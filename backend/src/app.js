@@ -1395,7 +1395,7 @@ export function createApp() {
         alertas.unshift({
           tipo: 'notificacion',
           nivel: nt.estado_nuevo === 'observado' ? 'alta' : 'baja',
-          titulo: `🔔 ${nt.titulo}`,
+          titulo: nt.titulo,
           detalle: nt.mensaje,
           ref: nt.id,
         });
