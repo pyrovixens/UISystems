@@ -1719,13 +1719,13 @@ export function createApp() {
     const pdfRows = rows.map((r) => ({
       ...r,
       prenda_detalle: [r.prenda, [r.marca, r.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
-      tipo_completo: [r.tipo, r.sublinea].filter(Boolean).join(' › ') || '-',
+      linea: r.tipo || '-',
       fecha_vencimiento: r.fecha_vencimiento || 'No aplica',
     }));
     pdfResponse(res, `vestimenta-${p.id}.pdf`, 'Ficha de Vestimenta Personal', (doc) => {
       kv(doc, [['Nombre', `${p.nombre} ${p.apellido || ''}`], ['RUT', p.rut], ['Rango / Cargo', `${p.rango || '-'} / ${p.cargo || '-'}`], ['Cuartel', p.cuartel]]);
       table(doc, [
-        { header: 'Prenda / Marca / Modelo', key: 'prenda_detalle', width: 145 }, { header: 'Línea / Sublínea', key: 'tipo_completo', width: 95 }, { header: 'Talla', key: 'talla', width: 40 },
+        { header: 'Prenda / Marca / Modelo', key: 'prenda_detalle', width: 155 }, { header: 'Línea', key: 'linea', width: 85 }, { header: 'Talla', key: 'talla', width: 40 },
         { header: 'Cant.', key: 'cantidad', width: 35 }, { header: 'Entrega', key: 'fecha_entrega', width: 65 },
         { header: 'Vence', key: 'fecha_vencimiento', width: 65 }, { header: 'Estado', key: 'estado', width: 70, color: estadoColor },
       ], pdfRows);

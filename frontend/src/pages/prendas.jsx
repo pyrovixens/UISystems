@@ -596,7 +596,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
   const [personal, setPersonal] = useState([]);
   const [cuarteles, setCuarteles] = useState([]);
 
-  const [tipoFiltro, setTipoFiltro] = useState({ tipo: '', sublinea: '' });
+  const [lineaFiltro, setLineaFiltro] = useState('');
   const [prendaId, setPrendaId] = useState(initialPrendaId ? String(initialPrendaId) : '');
   const [tallaDefault, setTallaDefault] = useState('');
   const [cantidad, setCantidad] = useState('1');
@@ -646,10 +646,9 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
   }, [prendaSel, fechaEntrega, vencTouched]);
 
   const prendasFiltradas = useMemo(() => prendas.filter((p) => {
-    if (tipoFiltro.tipo && normText(p.tipo) !== normText(tipoFiltro.tipo)) return false;
-    if (tipoFiltro.sublinea && normText(p.sublinea) !== normText(tipoFiltro.sublinea)) return false;
+    if (lineaFiltro && normText(p.tipo) !== normText(lineaFiltro)) return false;
     return true;
-  }), [prendas, tipoFiltro]);
+  }), [prendas, lineaFiltro]);
 
   const prendaOpts = useMemo(() => prendasFiltradas.map((p) => ({
     value: String(p.id),
@@ -748,21 +747,21 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
 
         <div className="form-grid">
           <div>
-            <label>Filtrar por línea / sublínea (opcional)</label>
-            <TipoPrendaTreeSelect
-              lineas={lineas}
-              tipo={tipoFiltro.tipo}
-              sublinea={tipoFiltro.sublinea}
-              placeholder="Todas las líneas y sublíneas"
-              emptyLabel="— Todas las prendas —"
-              onChange={(val) => {
-                setTipoFiltro(val);
-                if (prendaSel && ((val.tipo && normText(prendaSel.tipo) !== normText(val.tipo)) || (val.sublinea && normText(prendaSel.sublinea) !== normText(val.sublinea)))) {
+            <label>Filtrar por Línea (Opcional)</label>
+            <select
+              value={lineaFiltro}
+              onChange={(e) => {
+                const val = e.target.value;
+                setLineaFiltro(val);
+                if (prendaSel && val && normText(prendaSel.tipo) !== normText(val)) {
                   setPrendaId('');
                   setVencTouched(false);
                 }
               }}
-            />
+            >
+              <option value="">Todas las líneas</option>
+              {lineas.map((l) => <option key={l.id} value={l.nombre}>{l.nombre}</option>)}
+            </select>
           </div>
           <div>
             <label>Prenda a entregar *</label>
@@ -1453,7 +1452,7 @@ export function PersonalFicha() {
             <thead>
               <tr>
                 <th>Prenda</th>
-                <th>Línea / Sublínea</th>
+                <th>Línea</th>
                 <th>Talla</th>
                 <th>Cant.</th>
                 <th>Entrega</th>
@@ -1473,7 +1472,7 @@ export function PersonalFicha() {
                       )}
                     </div>
                   </td>
-                  <td data-label="Línea / Sublínea">{formatTipoPath(v.prenda_tipo, v.prenda_sublinea) || <span className="muted">-</span>}</td>
+                  <td data-label="Línea">{v.prenda_tipo ? <span className="badge">{v.prenda_tipo}</span> : <span className="muted">-</span>}</td>
                   <td data-label="Talla">{v.talla || '-'}</td>
                   <td data-label="Cant.">{v.cantidad ?? 1}</td>
                   <td data-label="Entrega">{v.fecha_entrega || '-'}</td>
@@ -1681,7 +1680,7 @@ export function Vestimenta() {
                     )}
                   </div>
                 </td>
-                <td data-label="Línea / Sublínea">{formatTipoPath(r.prenda_tipo, r.prenda_sublinea) || <span className="muted">-</span>}</td>
+                <td data-label="Línea">{r.prenda_tipo ? <span className="badge">{r.prenda_tipo}</span> : <span className="muted">-</span>}</td>
                 <td data-label="Talla">{r.talla || '-'}</td>
                 <td data-label="Cant.">{r.cantidad ?? 1}</td>
                 <td data-label="Entrega">{r.fecha_entrega || '-'}</td>
