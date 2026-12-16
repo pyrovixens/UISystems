@@ -109,10 +109,7 @@ function Login() {
       <div className="login-ambient" aria-hidden="true">
         <span className="login-orb login-orb-1" />
         <span className="login-orb login-orb-2" />
-        <span className="login-orb login-orb-3" />
-        <div className="login-grid" />
         <div className="login-spotlight" />
-        <div className="login-beam" />
       </div>
 
       <div className="login-shell">
@@ -122,10 +119,6 @@ function Login() {
           autoComplete="on"
         >
           <div className="login-brand-header">
-            <div className="login-pill">
-              <span className="login-status-dot" aria-hidden="true" />
-              <span>En Línea</span>
-            </div>
             <div className="login-emblem">
               <MiningIcon size={40} />
             </div>
@@ -197,17 +190,12 @@ function Login() {
             {submitting ? (
               <>
                 <span className="login-spinner" aria-hidden="true" />
-                <span>Verificando acceso…</span>
+                <span>Verificando…</span>
               </>
             ) : (
-              <span>Ingresar al Sistema</span>
+              <span>Ingresar</span>
             )}
           </button>
-
-          <div className="login-card-foot">
-            <Icon name="lock" size={12} />
-            <span>Conexión segura · Sesión protegida</span>
-          </div>
         </form>
       </div>
     </div>
