@@ -284,6 +284,11 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
     return next;
   });
 
+  const notifyChanged = () => {
+    window.dispatchEvent(new Event('postura:prendas-changed'));
+    onChanged?.();
+  };
+
   const addLinea = async (e) => {
     e.preventDefault();
     const nombre = newLinea.trim();
@@ -295,7 +300,7 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
       setExpanded((prev) => new Set(prev).add(created.id));
       toast.success(`Línea "${nombre}" creada`);
       await load(false);
-      onChanged?.();
+      notifyChanged();
     } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
   };
 
@@ -307,9 +312,9 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
       await api('/prendas/tipos', { method: 'POST', body: { nombre, parent_id: lineaId } });
       setNewSubByLine((prev) => ({ ...prev, [lineaId]: '' }));
       setExpanded((prev) => new Set(prev).add(lineaId));
-      toast.success(`Sublínea "${nombre}" agregada en ${lineaNombre}`);
+      toast.success(`Sublínea "${nombre}" agregada en ${lineaNombre} y reflejada en el catálogo`);
       await load(false);
-      onChanged?.();
+      notifyChanged();
     } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
   };
 
@@ -320,23 +325,23 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
     try {
       await api(`/prendas/tipos/${id}`, { method: 'PUT', body: { nombre } });
       setEditing(null);
-      toast.success('Nombre actualizado');
+      toast.success('Actualizado en base de datos y catálogo de prendas');
       await load(false);
-      onChanged?.();
+      notifyChanged();
     } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
   };
 
   const remove = async (item, isLinea) => {
     const msg = isLinea
-      ? `¿Eliminar la línea "${item.nombre}" y todas sus sublíneas? Las prendas existentes conservarán su texto actual.`
-      : `¿Eliminar la sublínea "${item.nombre}"?`;
+      ? `¿Eliminar la línea "${item.nombre}" y sus sublíneas? Las prendas del catálogo sin entregas registradas también se eliminarán.`
+      : `¿Eliminar la sublínea "${item.nombre}"? Si no tiene entregas registradas en vestimenta, también se eliminará del catálogo.`;
     if (!(await confirm(msg, { confirmText: 'Eliminar' }))) return;
     setBusy(true); setErr('');
     try {
       await api(`/prendas/tipos/${item.id}`, { method: 'DELETE' });
-      toast.success(isLinea ? 'Línea eliminada' : 'Sublínea eliminada');
+      toast.success(isLinea ? 'Línea eliminada y catálogo actualizado' : 'Sublínea eliminada y catálogo actualizado');
       await load(false);
-      onChanged?.();
+      notifyChanged();
     } catch (ex) { setErr(ex.message); } finally { setBusy(false); }
   };
 
@@ -956,8 +961,24 @@ export function Prendas() {
   };
 
   const loadTipos = useCallback(() => {
-    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
-  }, []);
+    api('/prendas/tipos').then((r) => {
+      const list = r.lineas || [];
+      setLineas(list);
+      if (tipoFiltro && !list.some((l) => normText(l.nombre) === normText(tipoFiltro))) {
+        const next = new URLSearchParams(searchParams);
+        next.delete('tipo');
+        next.delete('sublinea');
+        setSearchParams(next, { replace: true });
+      } else if (subFiltro) {
+        const allSubs = list.flatMap((l) => l.sublineas || []);
+        if (!allSubs.some((s) => normText(s.nombre) === normText(subFiltro))) {
+          const next = new URLSearchParams(searchParams);
+          next.delete('sublinea');
+          setSearchParams(next, { replace: true });
+        }
+      }
+    }).catch(() => {});
+  }, [tipoFiltro, subFiltro, searchParams, setSearchParams]);
 
   const loadRows = useCallback(() => {
     const qs = new URLSearchParams(Object.entries({ tipo: tipoFiltro, sublinea: subFiltro }).filter(([, v]) => v)).toString();
@@ -966,6 +987,11 @@ export function Prendas() {
 
   useEffect(() => { loadTipos(); }, [loadTipos]);
   useEffect(() => { loadRows(); }, [loadRows]);
+  useEffect(() => {
+    const onSync = () => { loadTipos(); loadRows(); };
+    window.addEventListener('postura:prendas-changed', onSync);
+    return () => window.removeEventListener('postura:prendas-changed', onSync);
+  }, [loadTipos, loadRows]);
 
   const save = async (data) => {
     if (edit?.id) {
@@ -1563,16 +1589,21 @@ export function Vestimenta() {
     setSearchParams(next, { replace: true });
   };
 
-  useEffect(() => {
-    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
-  }, []);
-
   const load = useCallback(() => {
     const qs = new URLSearchParams(Object.entries({ personal_id: personalId, tipo, estado }).filter(([, v]) => v)).toString();
     api(`/vestimenta${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
   }, [personalId, tipo, estado]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const reload = () => {
+      api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+      load();
+    };
+    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+    window.addEventListener('postura:prendas-changed', reload);
+    return () => window.removeEventListener('postura:prendas-changed', reload);
+  }, [load]);
 
   const save = async (data) => {
     if (edit.id) {

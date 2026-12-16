@@ -412,6 +412,12 @@ test('flujo completo', async (t) => {
 
   const newSub = await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'Arnés Integral', parent_id: newLinea.data.id } });
   assert.equal(newSub.status, 201);
+  // Al crear sublínea se crea automáticamente la prenda correspondiente en el catálogo
+  assert.ok(newSub.data.prenda_id);
+  const autoPrenda = (await call(`/prendas/${newSub.data.prenda_id}`, { token })).data;
+  assert.equal(autoPrenda.nombre, 'Arnés Integral');
+  assert.equal(autoPrenda.tipo, 'Rescate Técnico');
+  assert.equal(autoPrenda.sublinea, 'Arnés Integral');
   // No permite tercer nivel
   assert.equal((await call('/prendas/tipos', { method: 'POST', token, body: { nombre: 'Sub-sub', parent_id: newSub.data.id } })).status, 400);
 
@@ -421,16 +427,19 @@ test('flujo completo', async (t) => {
   });
   assert.equal(prResc.status, 201);
 
-  // Renombrar sublínea actualiza las prendas que la usan
+  // Renombrar sublínea actualiza sublinea y también nombre cuando coincide con la sublínea
   const renSub = await call(`/prendas/tipos/${newSub.data.id}`, { method: 'PUT', token, body: { nombre: 'Arnés de Rescate' } });
   assert.equal(renSub.status, 200);
+  const autoPrendaRen = (await call(`/prendas/${newSub.data.prenda_id}`, { token })).data;
+  assert.equal(autoPrendaRen.nombre, 'Arnés de Rescate');
+  assert.equal(autoPrendaRen.sublinea, 'Arnés de Rescate');
   const prCheck = (await call(`/prendas/${prResc.data.id}`, { token })).data;
   assert.equal(prCheck.tipo, 'Rescate Técnico');
   assert.equal(prCheck.sublinea, 'Arnés de Rescate');
   assert.equal(prCheck.marca, 'Petzl');
   assert.equal(prCheck.modelo, 'AVAO Bod');
   const prFiltered = (await call('/prendas?tipo=Rescate%20T%C3%A9cnico&sublinea=Arn%C3%A9s%20de%20Rescate', { token })).data;
-  assert.equal(prFiltered.length, 1);
+  assert.equal(prFiltered.length, 2);
 
   // Entrega múltiple de una misma prenda a varios del personal -> se crea 1 registro unitario en la ficha de cada persona
   const persList = (await call('/personal', { token })).data;
@@ -488,6 +497,10 @@ test('flujo completo', async (t) => {
   assert.equal(pdfVest.status, 200);
   assert.ok(pdfVest.headers.get('content-type').includes('application/pdf'));
 
-  // Eliminar línea limpia la línea y sus sublíneas
+  // Eliminar línea limpia la línea, sus sublíneas y prendas sin vestimenta; las que tienen vestimenta se conservan sin línea
   assert.equal((await call(`/prendas/tipos/${newLinea.data.id}`, { method: 'DELETE', token })).status, 200);
+  assert.equal((await call(`/prendas/${newSub.data.prenda_id}`, { token })).status, 404);
+  const prStillAssigned = (await call(`/prendas/${prResc.data.id}`, { token })).data;
+  assert.equal(prStillAssigned.tipo, null);
+  assert.equal(prStillAssigned.sublinea, null);
 });

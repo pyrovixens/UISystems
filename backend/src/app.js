@@ -288,8 +288,9 @@ export function createApp() {
     const nombre = String(req.body.nombre || '').trim();
     const parentId = req.body.parent_id ? Number(req.body.parent_id) : null;
     if (!nombre) throw fail(400, 'Ingrese un nombre para la línea o sublínea');
+    let parent = null;
     if (parentId) {
-      const parent = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', parentId);
+      parent = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', parentId);
       if (!parent) throw fail(404, 'Línea principal no encontrada');
       if (parent.parent_id) throw fail(400, 'Solo se permiten dos niveles: línea y sublínea');
       const dup = await db.get('SELECT id FROM prenda_tipos WHERE parent_id = ? AND LOWER(nombre) = LOWER(?)', parentId, nombre);
@@ -302,10 +303,27 @@ export function createApp() {
       ? await db.get('SELECT COALESCE(MAX(orden), -1) AS m FROM prenda_tipos WHERE parent_id = ?', parentId)
       : await db.get('SELECT COALESCE(MAX(orden), -1) AS m FROM prenda_tipos WHERE parent_id IS NULL');
     const orden = Number(maxOrdRow?.m ?? -1) + 1;
-    const r = await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', nombre, parentId, orden);
-    const id = Number(r.lastInsertRowid);
-    await audit(req.user, 'crear', 'prendas', id, { tipo_catalogo: parentId ? 'sublinea' : 'linea', nombre, parent_id: parentId });
-    res.status(201).json({ id, nombre, parent_id: parentId, orden });
+    const { id, prendaId } = await tx(async () => {
+      const r = await db.run('INSERT INTO prenda_tipos (nombre, parent_id, orden) VALUES (?,?,?)', nombre, parentId, orden);
+      const newId = Number(r.lastInsertRowid);
+      let newPrendaId = null;
+      if (parent) {
+        const existsPrenda = await db.get(
+          "SELECT id FROM prendas WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?)) AND LOWER(TRIM(nombre)) = LOWER(TRIM(?))",
+          parent.nombre, nombre,
+        );
+        if (!existsPrenda) {
+          const pr = await db.run(
+            'INSERT INTO prendas (nombre, tipo, sublinea) VALUES (?,?,?)',
+            nombre, parent.nombre, nombre,
+          );
+          newPrendaId = Number(pr.lastInsertRowid);
+        }
+      }
+      return { id: newId, prendaId: newPrendaId };
+    });
+    await audit(req.user, 'crear', 'prendas', id, { tipo_catalogo: parentId ? 'sublinea' : 'linea', nombre, parent_id: parentId, prenda_creada_id: prendaId });
+    res.status(201).json({ id, nombre, parent_id: parentId, orden, prenda_id: prendaId });
   }));
   api.put('/prendas/tipos/:id', can('prendas', 'modificar'), wrap(async (req, res) => {
     const cur = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', req.params.id);
@@ -319,11 +337,18 @@ export function createApp() {
     await tx(async () => {
       await db.run('UPDATE prenda_tipos SET nombre = ? WHERE id = ?', nombre, cur.id);
       if (!cur.parent_id && cur.nombre !== nombre) {
-        await db.run('UPDATE prendas SET tipo = ? WHERE tipo = ?', nombre, cur.nombre);
+        await db.run("UPDATE prendas SET tipo = ? WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?))", nombre, cur.nombre);
       } else if (cur.parent_id && cur.nombre !== nombre) {
         const parent = await db.get('SELECT nombre FROM prenda_tipos WHERE id = ?', cur.parent_id);
         if (parent) {
-          await db.run('UPDATE prendas SET sublinea = ? WHERE tipo = ? AND sublinea = ?', nombre, parent.nombre, cur.nombre);
+          await db.run(
+            "UPDATE prendas SET nombre = ? WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?)) AND LOWER(TRIM(COALESCE(sublinea, ''))) = LOWER(TRIM(?)) AND LOWER(TRIM(nombre)) = LOWER(TRIM(?))",
+            nombre, parent.nombre, cur.nombre, cur.nombre,
+          );
+          await db.run(
+            "UPDATE prendas SET sublinea = ? WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?)) AND LOWER(TRIM(COALESCE(sublinea, ''))) = LOWER(TRIM(?))",
+            nombre, parent.nombre, cur.nombre,
+          );
         }
       }
     });
@@ -333,7 +358,39 @@ export function createApp() {
   api.delete('/prendas/tipos/:id', can('prendas', 'borrar'), wrap(async (req, res) => {
     const cur = await db.get('SELECT * FROM prenda_tipos WHERE id = ?', req.params.id);
     if (!cur) throw fail(404, 'No encontrado');
-    await db.run('DELETE FROM prenda_tipos WHERE id = ?', cur.id);
+    await tx(async () => {
+      if (cur.parent_id) {
+        const parent = await db.get('SELECT nombre FROM prenda_tipos WHERE id = ?', cur.parent_id);
+        if (parent) {
+          await db.run(
+            `DELETE FROM prendas
+             WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?))
+               AND LOWER(TRIM(COALESCE(sublinea, ''))) = LOWER(TRIM(?))
+               AND NOT EXISTS (SELECT 1 FROM vestimenta v WHERE v.prenda_id = prendas.id)`,
+            parent.nombre, cur.nombre,
+          );
+          await db.run(
+            `UPDATE prendas SET sublinea = NULL
+             WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?))
+               AND LOWER(TRIM(COALESCE(sublinea, ''))) = LOWER(TRIM(?))`,
+            parent.nombre, cur.nombre,
+          );
+        }
+      } else {
+        await db.run(
+          `DELETE FROM prendas
+           WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?))
+             AND NOT EXISTS (SELECT 1 FROM vestimenta v WHERE v.prenda_id = prendas.id)`,
+          cur.nombre,
+        );
+        await db.run(
+          `UPDATE prendas SET tipo = NULL, sublinea = NULL
+           WHERE LOWER(TRIM(COALESCE(tipo, ''))) = LOWER(TRIM(?))`,
+          cur.nombre,
+        );
+      }
+      await db.run('DELETE FROM prenda_tipos WHERE id = ?', cur.id);
+    });
     await audit(req.user, 'borrar', 'prendas', cur.id, { tipo_catalogo: cur.parent_id ? 'sublinea' : 'linea', nombre: cur.nombre });
     res.json({ ok: true });
   }));
