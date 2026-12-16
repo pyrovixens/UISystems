@@ -3,7 +3,7 @@ import { db, tx, audit } from './db.js';
 import { escalarRevision } from './revisiones.js';
 
 const CATEGORIAS_VALIDAS = ['herramienta', 'epp', 'comunicaciones', 'medico', 'vehiculo', 'mobiliario', 'otro'];
-const ESTADOS_VALIDOS = ['bueno', 'regular', 'danado', 'faltante'];
+const ESTADOS_VALIDOS = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
 
 const normKey = (s) => String(s ?? '')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -70,7 +70,7 @@ function parseEstado(raw) {
   if (!n || n === 'ok' || n === 'operativo' || n === 'optimo') return { ok: true, value: 'bueno' };
   if (n === 'danado' || n === 'malo' || n === 'averiado' || n === 'roto') return { ok: true, value: 'danado' };
   if (ESTADOS_VALIDOS.includes(n)) return { ok: true, value: n };
-  return { ok: false, error: `Estado inválido "${raw}" (use bueno, regular, danado o faltante)` };
+  return { ok: false, error: `Estado inválido "${raw}" (use nuevo, bueno, regular, danado o faltante)` };
 }
 
 function parseCsvLines(text) {

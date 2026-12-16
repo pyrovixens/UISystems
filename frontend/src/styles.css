@@ -432,6 +432,7 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
 
 .badge { display: inline-block; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.73rem; font-weight: 600; background: var(--borde); color: var(--texto-2); white-space: nowrap; }
 .b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno { background: var(--verde-bg); color: var(--verde); }
+.b-nuevo { background: var(--info-pill-bg); color: var(--info); }
 .b-con_observaciones, .b-regular, .b-media, .b-en_reparacion, .b-actualizar, .b-observado, .b-licencia { background: var(--ambar-bg); color: var(--ambar); }
 .b-fuera_de_servicio, .b-danado, .b-faltante, .b-critica, .b-abierta, .b-error, .b-pendiente { background: var(--danger-bg); color: var(--danger); }
 .b-alta { background: var(--alta-bg); color: var(--alta); }
@@ -1421,7 +1422,7 @@ tr.row-selected td { background: var(--accent-soft) !important; }
   left: 0;
   right: 0;
   top: calc(100% + 4px);
-  z-index: 60;
+  z-index: 95;
   background: var(--panel);
   border: 1px solid var(--borde-input);
   border-radius: 8px;
@@ -1531,8 +1532,17 @@ tr.row-selected td { background: var(--accent-soft) !important; }
 /* Gestor de Líneas y Sublíneas */
 .tipo-add-row { display: flex; gap: 0.45rem; margin-bottom: 0.75rem; flex-wrap: wrap; }
 .tipo-add-row input { flex: 1 1 220px; }
-.tipo-tree-mgr { display: flex; flex-direction: column; gap: 0.5rem; max-height: 52dvh; overflow-y: auto; padding-right: 2px; }
+.tipo-tree-mgr {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: min(55vh, 480px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+}
 .tipo-mgr-card {
+  flex-shrink: 0;
   border: 1px solid var(--borde);
   border-radius: 8px;
   background: var(--panel);
@@ -1637,8 +1647,10 @@ tr.row-selected td { background: var(--accent-soft) !important; }
 .bulk-pers-info { min-width: 0; }
 .bulk-pers-name { font-size: 0.85rem; font-weight: 600; line-height: 1.2; }
 .bulk-pers-meta { font-size: 0.74rem; color: var(--gris); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bulk-pers-talla { flex-shrink: 0; width: 112px; }
-.bulk-pers-talla input { min-height: 1.85rem; padding: 0.2rem 0.45rem; font-size: 0.8rem; }
+.bulk-pers-inputs { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
+.bulk-pers-inputs input { min-height: 1.85rem; padding: 0.2rem 0.45rem; font-size: 0.8rem; }
+.bulk-pers-talla-in { width: 100px; }
+.bulk-pers-cant-in { width: 78px; }
 
 /* Casilla "No aplica" en campos de fecha de vencimiento */
 .field-label-row {

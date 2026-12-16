@@ -361,7 +361,7 @@ export function createApp() {
     const defCantidad = Math.max(1, Number(req.body.cantidad) || 1);
     const defEntrega = req.body.fecha_entrega ? String(req.body.fecha_entrega).trim() : todayDate(0);
     const defVenc = req.body.fecha_vencimiento ? String(req.body.fecha_vencimiento).trim() : null;
-    const defEstado = ['bueno', 'regular', 'danado', 'faltante'].includes(req.body.estado) ? req.body.estado : 'bueno';
+    const defEstado = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].includes(req.body.estado) ? req.body.estado : 'bueno';
 
     for (const pid of byPerson.keys()) {
       const p = await db.get('SELECT id, cuartel_id FROM personal WHERE id = ?', pid);
@@ -378,7 +378,7 @@ export function createApp() {
         const fechaVenc = item.fecha_vencimiento !== undefined
           ? (String(item.fecha_vencimiento || '').trim() || null)
           : defVenc;
-        const estado = ['bueno', 'regular', 'danado', 'faltante'].includes(item.estado) ? item.estado : defEstado;
+        const estado = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].includes(item.estado) ? item.estado : defEstado;
         const r = await db.run(
           'INSERT INTO vestimenta (personal_id, prenda_id, talla, cantidad, fecha_entrega, fecha_vencimiento, estado) VALUES (?,?,?,?,?,?,?)',
           pid, prendaId, talla, cantidad, fechaEntrega, fechaVenc, estado,
@@ -1520,7 +1520,7 @@ export function createApp() {
     if (!u) throw fail(404, 'Unidad no encontrada');
     return u;
   };
-  const estadoColor = (v) => ({ danado: '#b91c1c', faltante: '#b91c1c', regular: '#b45309', critica: '#b91c1c', alta: '#c2410c' }[v]);
+  const estadoColor = (v) => ({ nuevo: '#1d4ed8', danado: '#b91c1c', faltante: '#b91c1c', regular: '#b45309', critica: '#b91c1c', alta: '#c2410c' }[v]);
 
   const buildInvPdfSpec = async (includeUnidad) => {
     const campos = await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', 'inventario');

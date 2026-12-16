@@ -445,9 +445,9 @@ test('flujo completo', async (t) => {
       cantidad: 1,
       fecha_entrega: '2026-12-16',
       fecha_vencimiento: '2031-12-16',
-      estado: 'bueno',
+      estado: 'nuevo',
       entregas: [
-        { personal_id: persA.id, talla: 'L' },
+        { personal_id: persA.id, talla: 'L', cantidad: 2 },
         { personal_id: persB.id },
       ],
     },
@@ -464,7 +464,11 @@ test('flujo completo', async (t) => {
   const itemB = fichaB.vestimenta.find((v) => v.id === entregaMasiva.data.ids[1]);
   assert.ok(itemA && itemB);
   assert.equal(itemA.talla, 'L');
+  assert.equal(itemA.cantidad, 2);
+  assert.equal(itemA.estado, 'nuevo');
   assert.equal(itemB.talla, 'M');
+  assert.equal(itemB.cantidad, 1);
+  assert.equal(itemB.estado, 'nuevo');
   assert.equal(itemA.prenda_tipo, 'Rescate Técnico');
   assert.equal(itemA.prenda_sublinea, 'Arnés de Rescate');
 

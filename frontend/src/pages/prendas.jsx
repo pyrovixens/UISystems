@@ -4,7 +4,7 @@ import { api, openPdf } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, SearchSelect, useOptions, useUi } from '../components/ui.jsx';
 import { useAuth } from '../auth.jsx';
 
-const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
+const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
 const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
 const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
@@ -559,18 +559,19 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
   const [tipoFiltro, setTipoFiltro] = useState({ tipo: '', sublinea: '' });
   const [prendaId, setPrendaId] = useState(initialPrendaId ? String(initialPrendaId) : '');
   const [tallaDefault, setTallaDefault] = useState('');
-  const [cantidad, setCantidad] = useState(1);
+  const [cantidad, setCantidad] = useState('1');
   const [fechaEntrega, setFechaEntrega] = useState(todayIso);
   const [fechaVenc, setFechaVenc] = useState('');
   const [noAplicaVenc, setNoAplicaVenc] = useState(false);
   const [vencTouched, setVencTouched] = useState(false);
-  const [estado, setEstado] = useState('bueno');
+  const [estado, setEstado] = useState('nuevo');
 
   const [qPers, setQPers] = useState('');
   const [cuartelId, setCuartelId] = useState('');
   const [soloActivos, setSoloActivos] = useState(true);
   const [selectedIds, setSelectedIds] = useState(() => new Set((initialPersonalIds || []).map(Number).filter(Boolean)));
   const [tallaPorPersona, setTallaPorPersona] = useState({});
+  const [cantPorPersona, setCantPorPersona] = useState({});
 
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -651,19 +652,34 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
     e.preventDefault();
     if (!prendaId) return setErr('Seleccione la prenda a entregar.');
     if (!selectedIds.size) return setErr('Marque al menos una persona para asignar la prenda.');
-    setSaving(true); setErr('');
-    try {
-      const entregas = [...selectedIds].map((pid) => ({
+    const cantDef = Number(cantidad);
+    if (String(cantidad).trim() === '' || !Number.isInteger(cantDef) || cantDef < 1) {
+      return setErr('Ingrese una cantidad válida (mínimo 1).');
+    }
+    const entregas = [];
+    for (const pid of selectedIds) {
+      const rawIndiv = String(cantPorPersona[pid] ?? '').trim();
+      let cantIndiv = cantDef;
+      if (rawIndiv !== '') {
+        cantIndiv = Number(rawIndiv);
+        if (!Number.isInteger(cantIndiv) || cantIndiv < 1) {
+          return setErr('Todas las cantidades individuales deben ser números enteros mayores o iguales a 1.');
+        }
+      }
+      entregas.push({
         personal_id: pid,
         talla: (tallaPorPersona[pid] || '').trim() || tallaDefault.trim() || null,
-        cantidad: Math.max(1, Number(cantidad) || 1),
-      }));
+        cantidad: cantIndiv,
+      });
+    }
+    setSaving(true); setErr('');
+    try {
       const r = await api('/vestimenta/masiva', {
         method: 'POST',
         body: {
           prenda_id: Number(prendaId),
           talla: tallaDefault.trim() || null,
-          cantidad: Math.max(1, Number(cantidad) || 1),
+          cantidad: cantDef,
           fecha_entrega: fechaEntrega || null,
           fecha_vencimiento: noAplicaVenc ? null : (fechaVenc || null),
           estado,
@@ -732,8 +748,11 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
             <input
               type="number"
               min="1"
+              step="1"
+              inputMode="numeric"
+              placeholder="Ej: 1"
               value={cantidad}
-              onChange={(e) => setCantidad(Math.max(1, Number(e.target.value) || 1))}
+              onChange={(e) => setCantidad(e.target.value)}
             />
           </div>
           <div>
@@ -826,13 +845,25 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
                     </div>
                   </label>
                   {checked && (
-                    <div className="bulk-pers-talla">
+                    <div className="bulk-pers-inputs">
                       <input
                         type="text"
+                        className="bulk-pers-talla-in"
                         aria-label={`Talla para ${nombrePersona(p)}`}
                         placeholder={tallaDefault ? `Talla (${tallaDefault})` : 'Talla indiv.'}
                         value={tallaPorPersona[p.id] || ''}
                         onChange={(e) => setTallaPorPersona((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        inputMode="numeric"
+                        className="bulk-pers-cant-in"
+                        aria-label={`Cantidad para ${nombrePersona(p)}`}
+                        placeholder={`Cant. (${cantidad || 1})`}
+                        value={cantPorPersona[p.id] ?? ''}
+                        onChange={(e) => setCantPorPersona((prev) => ({ ...prev, [p.id]: e.target.value }))}
                       />
                     </div>
                   )}

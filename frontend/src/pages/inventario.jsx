@@ -6,7 +6,7 @@ import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
 
-const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
+const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
 const TIPOS_CAMPO = [
   ['text', 'Texto'],
   ['number', 'Número'],

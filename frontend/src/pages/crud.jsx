@@ -7,7 +7,7 @@ import { openPdf, downloadExcel } from '../api.js';
 import { useAuth } from '../auth.jsx';
 
 const ESTADOS_UNIDAD = ['operativa', 'con_observaciones', 'fuera_de_servicio'];
-const ESTADOS_ITEM = ['bueno', 'regular', 'danado', 'faltante'];
+const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
 const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
 
 export function Cuarteles() {
