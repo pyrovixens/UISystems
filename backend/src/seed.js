@@ -89,10 +89,10 @@ export async function seed({ demo = true } = {}) {
     await ins(dot, u1, p3, 'Día', 'Conductor', '2026-01-01');
     await ins(dot, u1, p2, 'Día', 'Pitonero', '2026-01-01');
 
-    const pr = (n, t, s, v) => ins('INSERT INTO prendas (nombre, tipo, sublinea, vida_util_meses) VALUES (?,?,?,?)', n, t, s, v);
-    const chaqueta = await pr('Chaqueta estructural', 'Estructural', 'Chaqueta estructural', 60);
-    const casco = await pr('Casco', 'EPP', 'Casco', 120);
-    const botas = await pr('Botas', 'Calzado', 'Botas estructurales', 36);
+    const pr = (n, t, s, ma, mo, v) => ins('INSERT INTO prendas (nombre, tipo, sublinea, marca, modelo, vida_util_meses) VALUES (?,?,?,?,?,?)', n, t, s, ma, mo, v);
+    const chaqueta = await pr('Chaqueta estructural', 'Estructural', 'Chaqueta Estructural', 'Rosenbauer', 'Fire Flex', 60);
+    const casco = await pr('Casco', 'EPP', 'Casco', 'MSA', 'Gallet F1XF', 120);
+    const botas = await pr('Botas', 'Calzado', 'Botas', 'Haix', 'Fire Hero 2', 36);
     const ves = 'INSERT INTO vestimenta (personal_id, prenda_id, talla, fecha_entrega, fecha_vencimiento) VALUES (?,?,?,?,?)';
     await ins(ves, p1, chaqueta, 'L', '2022-03-01', '2027-03-01');
     await ins(ves, p1, casco, 'U', '2020-01-10', '2030-01-10');

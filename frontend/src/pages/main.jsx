@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf, notifyFallasChanged } from '../api.js';
-import { Badge, Modal, SearchInput, useOptions, FormModal, useUi } from '../components/ui.jsx';
+import { Badge, Modal, SearchInput, useOptions, FormModal, useUi, formatLabel } from '../components/ui.jsx';
 import { SEVERIDADES, NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { PersonalizarPanel } from '../theme.jsx';
 import { useAuth } from '../auth.jsx';
@@ -53,7 +53,7 @@ export function Dashboard() {
 
   return (
     <>
-      <h1>Panel de control</h1>
+      <h1>Panel de Control</h1>
       <div className="grid stats-compact" style={{ marginBottom: 14 }}>
         {stats.map(([l, n, c, to]) => (to
           ? <Link to={to} className="stat link" key={l}><div className="n" style={{ color: c || undefined }}>{n}</div><div className="l" title={l}>{l}</div></Link>
@@ -61,7 +61,7 @@ export function Dashboard() {
       </div>
       <div className="dash-grid">
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>⚠️ Alertas y medidas sugeridas ({d.alertas.length})</h3>
+          <h3 style={{ marginTop: 0 }}>⚠️ Alertas y Medidas Sugeridas ({d.alertas.length})</h3>
           {!d.alertas.length && <p className="muted">Sin alertas. Todo en orden ✅</p>}
           {d.alertas.map((a, i) => {
             const to = alertTarget(a);
@@ -75,20 +75,20 @@ export function Dashboard() {
           })}
         </div>
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Últimos chequeos</h3>
+          <h3 style={{ marginTop: 0 }}>Últimos Chequeos</h3>
           {d.ultimos_chequeos.map((c) => (
             <div key={c.id} className="check-row">
               <div>
                 {can('unidades')
                   ? <Link to={`/unidades/${c.unidad_id}?tab=chequeos`} className="link-primary">{c.unidad}</Link>
-                  : <b>{c.unidad}</b>} · {c.tipo} <Badge v={c.resultado} />
+                  : <b>{c.unidad}</b>} · {formatLabel(c.tipo)} <Badge v={c.resultado} />
                 <div className="muted" style={{ fontSize: 12 }}>{c.fecha}</div>
               </div>
               {can('chequeos') && <button className="btn sm" onClick={() => api(`/chequeos/${c.id}`).then(setVerChequeo)}>Ver</button>}
             </div>
           ))}
           {!d.ultimos_chequeos.length && <p className="muted">Aún no hay chequeos.</p>}
-          {can('chequeos') && <p style={{ marginBottom: 0 }}><Link to="/chequeos" className="btn" style={{ marginTop: 8 }}>Ir a chequeos →</Link></p>}
+          {can('chequeos') && <p style={{ marginBottom: 0 }}><Link to="/chequeos" className="btn" style={{ marginTop: 8 }}>Ir a Chequeos →</Link></p>}
         </div>
       </div>
       {verChequeo && <VerChequeoModal c={verChequeo} onClose={() => setVerChequeo(null)} />}
@@ -163,7 +163,7 @@ export function Chequeos() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td data-label="N°">{r.id}</td><td data-label="Fecha">{r.fecha}</td><td data-label="Tipo">{r.tipo}</td>
+                <td data-label="N°">{r.id}</td><td data-label="Fecha">{r.fecha}</td><td data-label="Tipo">{formatLabel(r.tipo)}</td>
                 <td data-label="Unidad">{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad}</td>
                 <td data-label="Responsable">{r.responsable || '-'}</td>
                 <td data-label="Resultado"><Badge v={r.resultado} /></td><td data-label="Obs.">{r.observaciones_count}</td>
@@ -246,7 +246,7 @@ export function Fallas() {
         </select>
         <select value={severidad} onChange={(e) => setFilter('severidad', e.target.value)}>
           <option value="">Severidad: todas</option>
-          {SEVERIDADES.map((s) => <option key={s} value={s}>{s}</option>)}
+          {SEVERIDADES.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
         </select>
         {hasFilters && <button className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
       </div>
@@ -262,7 +262,7 @@ export function Fallas() {
                   <div><Badge v={f.estado_unidad} /></div>
                 </div>
               </td>
-              <td data-label="Falla"><div><b>{f.titulo}</b><div className="muted">{f.categoria}{f.implemento ? ` · ${f.implemento}` : ''}</div></div></td>
+              <td data-label="Falla"><div><b>{f.titulo}</b><div className="muted">{formatLabel(f.categoria)}{f.implemento ? ` · ${f.implemento}` : ''}</div></div></td>
               <td data-label="Severidad"><Badge v={f.severidad} /></td><td data-label="Estado"><Badge v={f.estado} /></td>
               <td data-label="Medida sugerida" style={{ maxWidth: 320 }}>{f.medida_sugerida}</td>
               <td className="actions-cell"><div className="actions" style={{ justifyContent: 'flex-end' }}>
@@ -377,7 +377,7 @@ export function Roles() {
   return (
     <>
       <div className="page-head"><h1>Roles y Permisos</h1>
-        {can('roles', 'escribir') && <button className="btn primary" onClick={nuevo}>+ Nuevo rol</button>}</div>
+        {can('roles', 'escribir') && <button className="btn primary" onClick={nuevo}>+ Nuevo Rol</button>}</div>
       {can('roles', 'modificar') && (
         <div className="info-banner">
           Puedes <b>renombrar libremente cualquier rol</b> (incluidos los predefinidos y el rol principal de administración) para adaptarlos a los cargos de tu organización.
@@ -389,7 +389,7 @@ export function Roles() {
           const rList = Array.isArray(r.ramas) ? r.ramas : [];
           return (
             <tr key={r.id}>
-              <td data-label="Rol"><b>{r.nombre}</b>{r.sistema ? <span className="badge" style={{ marginLeft: 6 }}>principal</span> : null}</td>
+              <td data-label="Rol"><b>{r.nombre}</b>{r.sistema ? <span className="badge" style={{ marginLeft: 6 }}>Principal</span> : null}</td>
               <td data-label="Descripción">{r.descripcion || '-'}</td>
               <td data-label="Alcance">
                 {r.acceso_global
@@ -426,7 +426,7 @@ export function Roles() {
       )}
 
       {edit && (
-        <Modal title={edit.id ? `Editar rol: ${edit.nombre || '(sin nombre)'}` : 'Nuevo rol'} onClose={() => setEdit(null)}
+        <Modal title={edit.id ? `Editar Rol: ${edit.nombre || '(sin nombre)'}` : 'Nuevo Rol'} onClose={() => setEdit(null)}
           footer={<><button className="btn" onClick={() => setEdit(null)}>Cerrar</button>
             {!readOnly && <button className="btn primary" onClick={save}>Guardar</button>}</>}>
           {err && <div className="error">{err}</div>}
@@ -482,10 +482,10 @@ export function Roles() {
           )}
           <div className="table-wrap" style={{ marginTop: 8 }}>
             <table className="perm-table">
-              <thead><tr><th>Módulo</th>{ACCIONES.map((a) => <th key={a} style={{ cursor: readOnly ? 'default' : 'pointer' }} title={readOnly ? undefined : `Marcar/desmarcar columna ${a}`} onClick={() => !readOnly && toggleCol(a)}>{a}</th>)}</tr></thead>
+              <thead><tr><th>Módulo</th>{ACCIONES.map((a) => <th key={a} style={{ cursor: readOnly ? 'default' : 'pointer' }} title={readOnly ? undefined : `Marcar/desmarcar columna ${formatLabel(a)}`} onClick={() => !readOnly && toggleCol(a)}>{formatLabel(a)}</th>)}</tr></thead>
               <tbody>{modulos.map((m) => (
                 <tr key={m}>
-                  <td style={{ cursor: readOnly ? 'default' : 'pointer' }} title={readOnly ? undefined : `Marcar/desmarcar todo en ${m}`} onClick={() => !readOnly && toggleRow(m)}>{m}</td>
+                  <td style={{ cursor: readOnly ? 'default' : 'pointer' }} title={readOnly ? undefined : `Marcar/desmarcar todo en ${formatLabel(m)}`} onClick={() => !readOnly && toggleRow(m)}>{formatLabel(m)}</td>
                   {ACCIONES.map((a) => (
                     <td key={a}><input type="checkbox" disabled={readOnly} checked={!!edit.permisos[m]?.[a]} onChange={() => toggle(m, a)} /></td>
                   ))}
@@ -526,7 +526,7 @@ export function Usuarios() {
   return (
     <>
       <div className="page-head"><h1>Usuarios</h1>
-        {can('usuarios', 'escribir') && <button className="btn primary" onClick={() => setEdit({ activo: 1 })}>+ Nuevo usuario</button>}</div>
+        {can('usuarios', 'escribir') && <button className="btn primary" onClick={() => setEdit({ activo: 1 })}>+ Nuevo Usuario</button>}</div>
       <div className="table-wrap"><table className="responsive">
         <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Cuartel / Alcance</th><th>Activo</th><th>Último acceso</th><th /></tr></thead>
         <tbody>{rows.map((r) => (
@@ -548,7 +548,7 @@ export function Usuarios() {
               {can('usuarios', 'borrar') && r.id !== user.id && <button className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
             </div></td></tr>))}</tbody>
       </table></div>
-      {edit && <FormModal title={edit.id ? `Editar ${edit.username}` : 'Nuevo usuario'} initial={edit} onSave={save} onClose={() => setEdit(null)}
+      {edit && <FormModal title={edit.id ? `Editar ${edit.username}` : 'Nuevo Usuario'} initial={edit} onSave={save} onClose={() => setEdit(null)}
         fields={[{ name: 'username', label: 'Usuario (login)', required: true }, { name: 'nombre', label: 'Nombre' },
           { name: 'password', label: edit.id ? 'Nueva contraseña (opcional · mín. 8, Mayús/minús/núm.)' : 'Contraseña (mín. 8, Mayús/minús/núm.)', type: 'password', required: !edit.id },
           { name: 'rol_id', label: 'Rol', required: true, optionsFrom: { resource: 'roles' } },
@@ -583,11 +583,11 @@ export function Auditoria() {
         <SearchInput placeholder="Buscar usuario o detalle…" value={fv.q} onChange={(v) => setFv({ ...fv, q: v })} />
         <select value={fv.modulo} onChange={(e) => setFv({ ...fv, modulo: e.target.value })}>
           <option value="">Módulo: todos</option>
-          {modulos.map((m) => <option key={m} value={m}>{m}</option>)}
+          {modulos.map((m) => <option key={m} value={m}>{formatLabel(m)}</option>)}
         </select>
         <select value={fv.accion} onChange={(e) => setFv({ ...fv, accion: e.target.value })}>
           <option value="">Acción: todas</option>
-          {ACCIONES_AUD.map((a) => <option key={a} value={a}>{a.replaceAll('_', ' ')}</option>)}
+          {ACCIONES_AUD.map((a) => <option key={a} value={a}>{formatLabel(a)}</option>)}
         </select>
         <input type="date" title="Desde" value={fv.desde} onChange={(e) => setFv({ ...fv, desde: e.target.value })} />
         <input type="date" title="Hasta" value={fv.hasta} onChange={(e) => setFv({ ...fv, hasta: e.target.value })} />
@@ -598,7 +598,7 @@ export function Auditoria() {
         <tbody>
           {rows.map((r) => (
             <tr key={r.id}>
-              <td data-label="Fecha">{r.fecha}</td><td data-label="Usuario">{r.username || '-'}</td><td data-label="Acción"><Badge v={r.accion} /></td><td data-label="Módulo">{r.modulo}</td><td data-label="ID">{r.registro_id ?? '-'}</td>
+              <td data-label="Fecha">{r.fecha}</td><td data-label="Usuario">{r.username || '-'}</td><td data-label="Acción"><Badge v={r.accion} /></td><td data-label="Módulo">{formatLabel(r.modulo)}</td><td data-label="ID">{r.registro_id ?? '-'}</td>
               <td data-label="Detalle" style={{ maxWidth: 400, fontSize: '0.8rem', wordBreak: 'break-all' }} className="muted">{r.detalle || '-'}</td>
             </tr>
           ))}
@@ -631,28 +631,28 @@ export function Perfil() {
   };
   return (
     <>
-      <h1>Mi perfil</h1>
+      <h1>Mi Perfil</h1>
       <div className="form-grid" style={{ alignItems: 'start' }}>
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Cuenta y contraseña</h3>
+          <h3 style={{ marginTop: 0 }}>Cuenta y Contraseña</h3>
           <p>
             <b>Usuario:</b> {user.username}<br />
             <b>Rol:</b> {user.rol}<br />
             <b>Alcance:</b> {user.acceso_global ? 'Global (todos los cuarteles)' : (user.cuartel ? `Cuartel ${user.cuartel}` : 'Sin cuartel restringido')}
           </p>
           <form onSubmit={submit}>
-            <label>Contraseña actual</label><input type="password" autoComplete="current-password" value={f.actual} onChange={(e) => setF({ ...f, actual: e.target.value })} />
-            <label style={{ marginTop: 10 }}>Nueva contraseña</label><input type="password" autoComplete="new-password" value={f.nueva} onChange={(e) => setF({ ...f, nueva: e.target.value })} />
+            <label>Contraseña Actual</label><input type="password" autoComplete="current-password" value={f.actual} onChange={(e) => setF({ ...f, actual: e.target.value })} />
+            <label style={{ marginTop: 10 }}>Nueva Contraseña</label><input type="password" autoComplete="new-password" value={f.nueva} onChange={(e) => setF({ ...f, nueva: e.target.value })} />
             <div className="pw-checks">
               {checks.map(([ok, lbl]) => (
                 <span key={lbl} style={{ color: ok ? 'var(--verde)' : 'var(--gris)' }}>{ok ? '✓' : '○'} {lbl}</span>
               ))}
             </div>
-            <button className="btn primary" style={{ marginTop: 12 }}>Cambiar contraseña</button>
+            <button className="btn primary" style={{ marginTop: 12 }}>Cambiar Contraseña</button>
           </form>
         </div>
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>🎨 Apariencia y personalización</h3>
+          <h3 style={{ marginTop: 0 }}>🎨 Apariencia y Personalización</h3>
           <PersonalizarPanel />
         </div>
       </div>

@@ -417,7 +417,7 @@ test('flujo completo', async (t) => {
 
   const prResc = await call('/prendas', {
     method: 'POST', token,
-    body: { nombre: 'Arnés Cuerpo Completo', tipo: 'Rescate Técnico', sublinea: 'Arnés Integral', vida_util_meses: 60 },
+    body: { nombre: 'Arnés Cuerpo Completo', tipo: 'Rescate Técnico', sublinea: 'Arnés Integral', marca: 'Petzl', modelo: 'AVAO Bod', vida_util_meses: 60 },
   });
   assert.equal(prResc.status, 201);
 
@@ -427,6 +427,8 @@ test('flujo completo', async (t) => {
   const prCheck = (await call(`/prendas/${prResc.data.id}`, { token })).data;
   assert.equal(prCheck.tipo, 'Rescate Técnico');
   assert.equal(prCheck.sublinea, 'Arnés de Rescate');
+  assert.equal(prCheck.marca, 'Petzl');
+  assert.equal(prCheck.modelo, 'AVAO Bod');
   const prFiltered = (await call('/prendas?tipo=Rescate%20T%C3%A9cnico&sublinea=Arn%C3%A9s%20de%20Rescate', { token })).data;
   assert.equal(prFiltered.length, 1);
 
@@ -471,6 +473,8 @@ test('flujo completo', async (t) => {
   assert.equal(itemB.estado, 'nuevo');
   assert.equal(itemA.prenda_tipo, 'Rescate Técnico');
   assert.equal(itemA.prenda_sublinea, 'Arnés de Rescate');
+  assert.equal(itemA.prenda_marca, 'Petzl');
+  assert.equal(itemA.prenda_modelo, 'AVAO Bod');
 
   // Usuario restringido a C-01 NO puede entregar masivamente a personal de C-02
   const blockedEntrega = await call('/vestimenta/masiva', {

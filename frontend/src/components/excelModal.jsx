@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { downloadExcel, uploadExcel, notifyRevisionesChanged } from '../api.js';
-import { Badge, Modal, useOptions, useUi } from './ui.jsx';
+import { Badge, Modal, useOptions, useUi, formatLabel } from './ui.jsx';
 import { useAuth } from '../auth.jsx';
 
 export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', onClose, onDone }) {
@@ -76,13 +76,13 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
     }
   };
 
-  const title = tipo === 'inventario' ? 'Importar inventario desde Excel / CSV' : 'Importar inventario general desde Excel / CSV';
+  const title = tipo === 'inventario' ? 'Importar Inventario desde Excel / CSV' : 'Importar Inventario General desde Excel / CSV';
   const r = preview?.resumen;
 
   return (
     <Modal title={title} onClose={onClose}
-      footer={<>
-        <button className="btn" onClick={onClose}>Cancelar</button>
+      footer={(close) => <>
+        <button className="btn" onClick={() => close()}>Cancelar</button>
         <button className="btn primary" disabled={!file || !r?.validas || loadingPrev || importing} onClick={confirmImport}>
           {importing ? 'Importando…' : `Importar ${r?.validas || 0} registro(s)`}
         </button>
@@ -186,7 +186,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
                       <>
                         <td data-label="Código">{f.codigo || '-'}</td>
                         <td data-label="Nombre">{f.nombre}</td>
-                        <td data-label="Categoría">{f.categoria}</td>
+                        <td data-label="Categoría">{formatLabel(f.categoria)}</td>
                         <td data-label="Vida útil">{f.vida_util_meses ?? '-'}</td>
                       </>
                     )}

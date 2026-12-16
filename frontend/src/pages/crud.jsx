@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { CrudPage, Badge } from '../components/ui.jsx';
+import { CrudPage, Badge, formatLabel } from '../components/ui.jsx';
 import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { openPdf, downloadExcel } from '../api.js';
@@ -26,7 +26,7 @@ export function Unidades() {
       { name: 'estado', label: 'Estado', options: ESTADOS_UNIDAD }, { name: 'tipo', label: 'Tipo', options: ['vehiculo', 'oficina', 'bodega'] }]}
     columns={[{ key: 'codigo', label: 'Código' },
       { key: 'nombre', label: 'Nombre', render: (r) => <Link to={`/unidades/${r.id}`} className="link-primary">{r.nombre}</Link> },
-      { key: 'tipo', label: 'Tipo' }, { key: 'patente', label: 'Patente' }, { key: 'cuartel', label: 'Cuartel' },
+      { key: 'tipo', label: 'Tipo', render: (r) => formatLabel(r.tipo) }, { key: 'patente', label: 'Patente' }, { key: 'cuartel', label: 'Cuartel' },
       { key: 'estado', label: 'Estado', render: (r) => <Badge v={r.estado} /> },
       { key: 'fallas_abiertas', label: 'Fallas', render: (r) => (r.fallas_abiertas ? <span className="pill-count">{r.fallas_abiertas}</span> : 0) }]}
     rowActions={(r) => <>
@@ -56,7 +56,7 @@ export function Implementos() {
         {can('implementos', 'escribir') && <button className="btn" onClick={() => setImpExcel(true)}>📥 Importar Excel</button>}
       </>}
       filters={[{ name: 'categoria', label: 'Categoría', options: CATEGORIAS }]}
-      columns={[{ key: 'codigo', label: 'Código' }, { key: 'nombre', label: 'Nombre' }, { key: 'categoria', label: 'Categoría' },
+      columns={[{ key: 'codigo', label: 'Código' }, { key: 'nombre', label: 'Nombre' }, { key: 'categoria', label: 'Categoría', render: (r) => formatLabel(r.categoria) },
         { key: 'vida_util_meses', label: 'Vida útil (meses)' }, { key: 'descripcion', label: 'Descripción' }]}
       fields={[{ name: 'codigo', label: 'Código' }, { name: 'nombre', label: 'Nombre', required: true },
         { name: 'categoria', label: 'Categoría', options: CATEGORIAS, type: 'select' },
@@ -89,7 +89,7 @@ export function Inventario() {
       ]}
       columns={[
         { key: 'unidad', label: 'Unidad', render: (r) => (can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad) },
-        { key: 'implemento', label: 'Implemento' }, { key: 'categoria', label: 'Categoría' },
+        { key: 'implemento', label: 'Implemento' }, { key: 'categoria', label: 'Categoría', render: (r) => formatLabel(r.categoria) },
         { key: 'cantidad_esperada', label: 'Esperado' }, { key: 'cantidad_actual', label: 'Actual' },
         { key: 'diferencia', label: 'Dif.', render: (r) => <b style={{ color: r.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{r.diferencia > 0 ? '+' : ''}{r.diferencia}</b> },
         { key: 'estado', label: 'Estado', render: (r) => <Badge v={r.estado} /> },
@@ -175,7 +175,7 @@ export function Dotaciones() {
 
 export function Reglas() {
   return <CrudPage resource="reglas" title="Reglas de Medidas Sugeridas" defaults={{ categoria: '*', severidad: '*' }}
-    columns={[{ key: 'categoria', label: 'Categoría' }, { key: 'severidad', label: 'Severidad', render: (r) => <Badge v={r.severidad} /> },
+    columns={[{ key: 'categoria', label: 'Categoría', render: (r) => (r.categoria === '*' ? 'Todas (*)' : formatLabel(r.categoria)) }, { key: 'severidad', label: 'Severidad', render: (r) => (r.severidad === '*' ? 'Todas (*)' : <Badge v={r.severidad} />) },
       { key: 'medida', label: 'Medida sugerida' }, { key: 'estado_unidad', label: 'Estado unidad', render: (r) => <Badge v={r.estado_unidad} /> }]}
     fields={[{ name: 'categoria', label: 'Categoría (* = todas)', type: 'select', options: ['*', ...CATEGORIAS, 'faltante', 'infraestructura'] },
       { name: 'severidad', label: 'Severidad (* = todas)', type: 'select', options: ['*', 'baja', 'media', 'alta', 'critica'] },

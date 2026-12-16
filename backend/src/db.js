@@ -26,10 +26,10 @@ export const RAMAS = [
 export const ALL_RAMAS = RAMAS.map((r) => r.id);
 
 export const DEFAULT_PRENDA_TIPOS = [
-  { nombre: 'EPP', sublineas: ['Casco', 'Guantes', 'Protección ocular', 'Protección respiratoria', 'Protección auditiva', 'Arnés'] },
-  { nombre: 'Calzado', sublineas: ['Botas estructurales', 'Botas forestales', 'Botín de seguridad', 'Zapato de cuartel'] },
-  { nombre: 'Estructural', sublineas: ['Chaqueta estructural', 'Pantalón estructural', 'Esclavina'] },
-  { nombre: 'Uniforme', sublineas: ['Polera', 'Pantalón de faena', 'Parka', 'Camisa'] },
+  { nombre: 'EPP', sublineas: ['Casco', 'Guantes', 'Protección Ocular', 'Protección Respiratoria', 'Protección Auditiva', 'Arnés', 'Linterna'] },
+  { nombre: 'Calzado', sublineas: ['Botas', 'Botas Estructurales', 'Botas Forestales', 'Botín de Seguridad', 'Zapato de Cuartel'] },
+  { nombre: 'Estructural', sublineas: ['Chaqueta Estructural', 'Pantalón Estructural', 'Esclavina', 'Suspensores'] },
+  { nombre: 'Uniforme', sublineas: ['Polera', 'Pantalón de Faena', 'Parka', 'Camisa', 'Gorro / Jockey'] },
 ];
 
 export const DEFAULT_CAMPOS = {
@@ -299,7 +299,7 @@ CREATE TABLE IF NOT EXISTS prenda_tipos (
 );
 CREATE TABLE IF NOT EXISTS prendas (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  nombre TEXT NOT NULL, tipo TEXT, sublinea TEXT, descripcion TEXT, vida_util_meses INTEGER
+  nombre TEXT NOT NULL, tipo TEXT, sublinea TEXT, marca TEXT, modelo TEXT, descripcion TEXT, vida_util_meses INTEGER
 );
 CREATE TABLE IF NOT EXISTS vestimenta (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -416,7 +416,7 @@ async function runInitDb() {
       await db.get('SELECT acceso_global FROM roles LIMIT 1');
       await db.get('SELECT cuartel_id FROM usuarios LIMIT 1');
       await db.get('SELECT estado_faena, clave, cuartel_id FROM dotaciones LIMIT 1');
-      await db.get('SELECT sublinea FROM prendas LIMIT 1');
+      await db.get('SELECT sublinea, marca, modelo FROM prendas LIMIT 1');
       await db.get('SELECT id FROM prenda_tipos LIMIT 1');
       schemaReady = true;
     } catch {
@@ -435,6 +435,8 @@ async function runInitDb() {
       await db.exec("ALTER TABLE dotaciones ADD COLUMN IF NOT EXISTS estado_faena TEXT DEFAULT 'En turno';");
       await db.exec('CREATE INDEX IF NOT EXISTS idx_dotaciones_cuartel ON dotaciones(cuartel_id);');
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS sublinea TEXT;');
+      await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS marca TEXT;');
+      await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS modelo TEXT;');
       await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
       await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
@@ -464,6 +466,8 @@ async function runInitDb() {
     addCol('dotaciones', 'clave', 'TEXT');
     addCol('dotaciones', 'estado_faena', "TEXT DEFAULT 'En turno'");
     addCol('prendas', 'sublinea', 'TEXT');
+    addCol('prendas', 'marca', 'TEXT');
+    addCol('prendas', 'modelo', 'TEXT');
     if (addedGlobal) {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
     }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, downloadExcel, openPdf, notifyRevisionesChanged } from '../api.js';
-import { Badge, FormModal, Modal, SearchInput, useOptions, useUi } from '../components/ui.jsx';
+import { Badge, FormModal, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
@@ -22,7 +22,8 @@ const getVal = (row, campo) => {
 
 const formatPlainVal = (val, campo) => {
   if (campo.tipo === 'checkbox') return val ? 'Sí' : 'No';
-  if (val == null || val === '') return '-';
+  if (val == null || val === '') return campo.clave === 'fecha_vencimiento' ? 'No aplica' : '-';
+  if (campo.clave === 'categoria' || campo.clave === 'estado') return formatLabel(val);
   return String(val);
 };
 
@@ -674,12 +675,12 @@ function InventarioBoard({ ambito, title, defaults }) {
           )}
           <select value={fv.categoria} onChange={(e) => setFilter('categoria', e.target.value)}>
             <option value="">{labelOf('categoria', 'Categoría')}: todas</option>
-            {CATEGORIAS.map((c) => <option key={c} value={c}>{c}</option>)}
+            {CATEGORIAS.map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
           </select>
           {isInv && (
             <select value={fv.estado} onChange={(e) => setFilter('estado', e.target.value)}>
               <option value="">{labelOf('estado', 'Estado')}: todos</option>
-              {ESTADOS_ITEM.map((e) => <option key={e} value={e}>{e}</option>)}
+              {ESTADOS_ITEM.map((e) => <option key={e} value={e}>{formatLabel(e)}</option>)}
             </select>
           )}
           {isInv && (cajonerasOpts.length > 0 || fv.ubicacion) && (

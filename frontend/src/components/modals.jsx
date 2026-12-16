@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, openPdf, notifyFallasChanged, notifyRevisionesChanged } from '../api.js';
-import { Badge, Modal, useOptions, FormModal, useUi } from './ui.jsx';
+import { Badge, Modal, useOptions, FormModal, useUi, formatLabel } from './ui.jsx';
 import { useAuth } from '../auth.jsx';
 
 export const CATEGORIAS = ['herramienta', 'epp', 'comunicaciones', 'medico', 'vehiculo', 'mobiliario', 'otro'];
@@ -67,7 +67,7 @@ export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initia
   const impactoEstado = sugerencia?.estado_unidad || (['media', 'alta', 'critica'].includes(f.severidad) ? 'con_observaciones' : null);
 
   return (
-    <Modal title="Reportar falla" onClose={onClose}>
+    <Modal title="Reportar Falla" onClose={onClose}>
       <form onSubmit={submit}>
         {err && <div className="error">{err}</div>}
         <div className="form-grid">
@@ -94,13 +94,13 @@ export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initia
           <div>
             <label>Categoría</label>
             <select value={f.categoria} onChange={(e) => setF({ ...f, categoria: e.target.value })}>
-              {[...CATEGORIAS, 'faltante', 'infraestructura'].map((c) => <option key={c} value={c}>{c}</option>)}
+              {[...CATEGORIAS, 'faltante', 'infraestructura'].map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
             </select>
           </div>
           <div>
             <label>Severidad</label>
             <select value={f.severidad} onChange={(e) => setF({ ...f, severidad: e.target.value })}>
-              {SEVERIDADES.map((s) => <option key={s} value={s}>{s}</option>)}
+              {SEVERIDADES.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
             </select>
           </div>
           <div className="full">
@@ -148,7 +148,7 @@ export function GestionarFallaModal({ falla, onClose, onSaved }) {
     onSaved?.();
   };
   return (
-    <FormModal title={`Gestionar falla N° ${falla.id}`} initial={falla} onSave={actualizar} onClose={onClose}
+    <FormModal title={`Gestionar Falla N° ${falla.id}`} initial={falla} onSave={actualizar} onClose={onClose}
       fields={[
         { name: 'titulo', label: 'Título' },
         { name: 'estado', label: 'Estado', type: 'select', options: ['abierta', 'en_reparacion', 'cerrada'] },

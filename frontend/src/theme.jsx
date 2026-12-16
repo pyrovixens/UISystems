@@ -96,7 +96,7 @@ export function PersonalizarPanel() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div>
-        <label>Tema de color</label>
+        <label>Tema de Color</label>
         <div className="seg-group">
           {[['light', '☀️ Claro'], ['dark', '🌙 Oscuro'], ['auto', '💻 Automático']].map(([v, lbl]) => (
             <button key={v} type="button" className={`seg-btn${prefs.mode === v ? ' active' : ''}`} onClick={() => update({ mode: v })}>{lbl}</button>
@@ -105,7 +105,7 @@ export function PersonalizarPanel() {
       </div>
 
       <div>
-        <label>Color principal</label>
+        <label>Color Principal</label>
         <div className="swatch-grid">
           {ACCENTS.map((a) => (
             <button key={a.id} type="button" className={`swatch${prefs.accent === a.id ? ' active' : ''}`} onClick={() => update({ accent: a.id })}>
@@ -117,7 +117,7 @@ export function PersonalizarPanel() {
       </div>
 
       <div>
-        <label>Densidad de interfaz</label>
+        <label>Densidad de Interfaz</label>
         <div className="seg-group">
           {[['compact', 'Compacta'], ['normal', 'Normal'], ['touch', 'Táctil (Tablet)']].map(([v, lbl]) => (
             <button key={v} type="button" className={`seg-btn${prefs.density === v ? ' active' : ''}`} onClick={() => update({ density: v })}>{lbl}</button>
@@ -126,7 +126,7 @@ export function PersonalizarPanel() {
       </div>
 
       <div>
-        <label>Tamaño de texto</label>
+        <label>Tamaño de Texto</label>
         <div className="seg-group">
           {[[0.9, '90%'], [1, '100%'], [1.1, '110%'], [1.2, '120%']].map(([v, lbl]) => (
             <button key={v} type="button" className={`seg-btn${Number(prefs.scale) === v ? ' active' : ''}`} onClick={() => update({ scale: v })}>{lbl}</button>
@@ -135,7 +135,7 @@ export function PersonalizarPanel() {
       </div>
 
       <div>
-        <label>Menú lateral</label>
+        <label>Menú Lateral</label>
         <div className="seg-group">
           {[['dark', 'Oscuro clásico'], ['match', 'A juego con el tema']].map(([v, lbl]) => (
             <button key={v} type="button" className={`seg-btn${prefs.sidebar === v ? ' active' : ''}`} onClick={() => update({ sidebar: v })}>{lbl}</button>
@@ -152,8 +152,8 @@ export function PersonalizarPanel() {
 
 export function PersonalizarModal({ onClose }) {
   return (
-    <Modal title="Personalizar apariencia" small onClose={onClose}
-      footer={<button className="btn primary" onClick={onClose}>Listo</button>}>
+    <Modal title="Personalizar Apariencia" small onClose={onClose}
+      footer={(close) => <button className="btn primary" onClick={() => close()}>Listo</button>}>
       <PersonalizarPanel />
     </Modal>
   );

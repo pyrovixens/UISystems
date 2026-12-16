@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../api.js';
-import { Badge, FormModal, Modal, SearchInput, SearchSelect, useOptions, useUi } from '../components/ui.jsx';
+import { Badge, FormModal, Modal, SearchInput, SearchSelect, useModalClose, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+
+function ModalCancelBtn({ label = 'Cancelar' }) {
+  const close = useModalClose();
+  return <button type="button" className="btn" onClick={() => close?.()}>{label}</button>;
+}
 import { useAuth } from '../auth.jsx';
 
 const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
@@ -29,13 +34,20 @@ const formatTipoPath = (tipo, sublinea) => {
   return tipo || sublinea || '';
 };
 
+const formatPrendaOption = (p) => {
+  const mm = [p.marca, p.modelo].filter(Boolean).join(' ');
+  const path = formatTipoPath(p.tipo, p.sublinea);
+  const head = mm ? `${p.nombre} · ${mm}` : p.nombre;
+  return path ? `${head} (${path})` : head;
+};
+
 // ===================== Selector expandible de Línea / Sublínea =====================
 export function TipoPrendaTreeSelect({
   lineas = [],
   tipo = '',
   sublinea = '',
   onChange,
-  placeholder = 'Seleccionar línea o sublínea…',
+  placeholder = 'Seleccionar Línea Principal › Sublínea…',
   emptyLabel = '— Sin tipo asignado —',
   onManage = null,
   canManage = false,
@@ -173,11 +185,21 @@ export function TipoPrendaTreeSelect({
                     <button
                       type="button"
                       className="tree-line-pick"
-                      onClick={() => choose(ln.nombre, '')}
+                      onClick={(e) => (hasSubs ? toggleExpand(ln.id, e) : choose(ln.nombre, ''))}
                     >
                       <span>{ln.nombre}</span>
                       {hasSubs && <span className="tree-count">{subs.length}</span>}
                     </button>
+                    {hasSubs && (
+                      <button
+                        type="button"
+                        className="tree-line-only"
+                        title={`Elegir solo la línea principal "${ln.nombre}"`}
+                        onClick={() => choose(ln.nombre, '')}
+                      >
+                        Elegir
+                      </button>
+                    )}
                   </div>
 
                   {hasSubs && isOpen && (
@@ -321,25 +343,25 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
 
   return (
     <Modal
-      title="Líneas y sublíneas de prendas"
+      title="Líneas y Sublíneas de Prendas"
       large
       onClose={onClose}
-      footer={<button type="button" className="btn primary" onClick={onClose}>Listo</button>}
+      footer={(close) => <button type="button" className="btn primary" onClick={() => close()}>Listo</button>}
     >
       <p className="muted" style={{ marginTop: 0, fontSize: '0.84rem' }}>
-        Organiza el catálogo de prendas en <b>líneas principales</b> (ej. Calzado, EPP, Estructural, Uniforme) y sus <b>sublíneas</b> expandibles.
+        Las <b>Líneas Principales</b> agrupan el equipamiento (ej. Calzado, EPP, Estructural, Uniforme) y las <b>Sublíneas</b> detallan cada tipo (ej. Botas, Guantes, Casco, Chaqueta…). Marca y modelo se registran en cada prenda.
       </p>
       {err && <div className="error">{err}</div>}
 
       {canWrite && (
         <form onSubmit={addLinea} className="tipo-add-row">
           <input
-            placeholder="Nueva línea principal (ej: EPP, Calzado, Rescate, Forestal…)"
+            placeholder="Nueva Línea Principal (ej: EPP, Calzado, Estructural, Uniforme…)"
             value={newLinea}
             onChange={(e) => setNewLinea(e.target.value)}
             disabled={busy}
           />
-          <button className="btn primary" disabled={busy || !newLinea.trim()}>+ Agregar línea</button>
+          <button className="btn primary" disabled={busy || !newLinea.trim()}>+ Agregar Línea</button>
         </form>
       )}
 
@@ -434,7 +456,7 @@ export function GestionTiposPrendaModal({ onClose, onChanged }) {
                     {canWrite && (
                       <div className="tipo-sub-add">
                         <input
-                          placeholder={`Agregar sublínea en ${ln.nombre}…`}
+                          placeholder={`Agregar sublínea en ${ln.nombre} (ej: Botas, Guantes, Casco…)`}
                           value={newSubByLine[ln.id] || ''}
                           onChange={(e) => setNewSubByLine((prev) => ({ ...prev, [ln.id]: e.target.value }))}
                           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSublinea(ln.id, ln.nombre); } }}
@@ -467,6 +489,8 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
     nombre: '',
     tipo: '',
     sublinea: '',
+    marca: '',
+    modelo: '',
     vida_util_meses: '',
     descripcion: '',
     ...initial,
@@ -483,6 +507,8 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
         nombre: String(data.nombre).trim(),
         tipo: data.tipo || null,
         sublinea: data.sublinea || null,
+        marca: String(data.marca || '').trim() || null,
+        modelo: String(data.modelo || '').trim() || null,
         vida_util_meses: data.vida_util_meses === '' || data.vida_util_meses == null ? null : Number(data.vida_util_meses),
         descripcion: data.descripcion || null,
       });
@@ -495,22 +521,12 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
   };
 
   return (
-    <Modal title={initial?.id ? 'Editar prenda' : 'Nueva prenda · Catálogo'} onClose={onClose}>
+    <Modal title={initial?.id ? 'Editar Prenda' : 'Nueva Prenda · Catálogo'} onClose={onClose}>
       <form onSubmit={submit}>
         {err && <div className="error">{err}</div>}
         <div className="form-grid">
           <div>
-            <label>Nombre *</label>
-            <input
-              required
-              autoFocus
-              value={data.nombre ?? ''}
-              placeholder="Ej: Botas estructurales cuero"
-              onChange={(e) => setData((d) => ({ ...d, nombre: e.target.value }))}
-            />
-          </div>
-          <div>
-            <label>Tipo (Línea / Sublínea)</label>
+            <label>Línea Principal / Sublínea</label>
             <TipoPrendaTreeSelect
               lineas={lineas}
               tipo={data.tipo || ''}
@@ -521,7 +537,33 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
             />
           </div>
           <div>
-            <label>Vida útil (meses)</label>
+            <label>Nombre *</label>
+            <input
+              required
+              autoFocus
+              value={data.nombre ?? ''}
+              placeholder="Ej: Botas Estructurales"
+              onChange={(e) => setData((d) => ({ ...d, nombre: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label>Marca</label>
+            <input
+              value={data.marca ?? ''}
+              placeholder="Ej: Haix, MSA, Dräger, 3M…"
+              onChange={(e) => setData((d) => ({ ...d, marca: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label>Modelo</label>
+            <input
+              value={data.modelo ?? ''}
+              placeholder="Ej: Fire Hero 2, Gallet F1XF…"
+              onChange={(e) => setData((d) => ({ ...d, modelo: e.target.value }))}
+            />
+          </div>
+          <div>
+            <label>Vida Útil (Meses)</label>
             <input
               type="number"
               min="1"
@@ -540,7 +582,7 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
           </div>
         </div>
         <div className="foot">
-          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <ModalCancelBtn />
           <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
         </div>
       </form>
@@ -611,10 +653,10 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
     return true;
   }), [prendas, tipoFiltro]);
 
-  const prendaOpts = useMemo(() => prendasFiltradas.map((p) => {
-    const path = formatTipoPath(p.tipo, p.sublinea);
-    return { value: String(p.id), label: path ? `${p.nombre} (${path})` : p.nombre };
-  }), [prendasFiltradas]);
+  const prendaOpts = useMemo(() => prendasFiltradas.map((p) => ({
+    value: String(p.id),
+    label: formatPrendaOption(p),
+  })), [prendasFiltradas]);
 
   const visiblePersonal = useMemo(() => {
     const qn = normText(qPers);
@@ -699,7 +741,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
   const selCount = selectedIds.size;
 
   return (
-    <Modal title="Entregar prenda a personal (unitaria por ficha)" large onClose={onClose}>
+    <Modal title="Entregar Prenda a Personal (Unitaria por Ficha)" large onClose={onClose}>
       <form onSubmit={submit}>
         {err && <div className="error">{err}</div>}
         <div className="info-banner" style={{ fontSize: '0.8rem', marginBottom: 10 }}>
@@ -793,9 +835,9 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
             )}
           </div>
           <div>
-            <label>Estado inicial</label>
+            <label>Estado Inicial</label>
             <select value={estado} onChange={(e) => setEstado(e.target.value)}>
-              {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{s}</option>)}
+              {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
             </select>
           </div>
         </div>
@@ -882,7 +924,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
               ? `Se registrará 1 ficha unitaria por persona (${selCount} en total)`
               : 'Marca una o más personas de la lista'}
           </span>
-          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
+          <ModalCancelBtn />
           <button className="btn primary" disabled={saving || !prendaId || selCount === 0}>
             {saving ? 'Entregando…' : `✓ Entregar a ${selCount} persona${selCount === 1 ? '' : 's'}`}
           </button>
@@ -976,7 +1018,7 @@ export function Prendas() {
   const filtered = useMemo(() => {
     if (!q.trim()) return rows;
     const qn = normText(q);
-    return rows.filter((r) => normText(`${r.nombre} ${r.tipo || ''} ${r.sublinea || ''} ${r.descripcion || ''}`).includes(qn));
+    return rows.filter((r) => normText(`${r.nombre} ${r.tipo || ''} ${r.sublinea || ''} ${r.marca || ''} ${r.modelo || ''} ${r.descripcion || ''}`).includes(qn));
   }, [rows, q]);
 
   const hasFilters = !!(q || tipoFiltro || subFiltro);
@@ -986,16 +1028,16 @@ export function Prendas() {
       <div className="page-head">
         <h1>Catálogo de Prendas <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
         <div className="actions">
-          <button type="button" className="btn" onClick={() => setManageTipos(true)}>📂 Líneas y sublíneas</button>
+          <button type="button" className="btn" onClick={() => setManageTipos(true)}>📂 Líneas y Sublíneas</button>
           {can('prendas', 'escribir') && (
-            <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva prenda</button>
+            <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva Prenda</button>
           )}
         </div>
       </div>
       {err && <div className="error">{err}</div>}
 
       <div className="filters">
-        <SearchInput placeholder="Buscar prenda, línea o sublínea…" value={q} onChange={setQ} />
+        <SearchInput placeholder="Buscar prenda, línea, sublínea, marca o modelo…" value={q} onChange={setQ} />
         <select value={tipoFiltro} onChange={(e) => setFilter('tipo', e.target.value)}>
           <option value="">Línea: todas</option>
           {lineaOpciones.map((l) => <option key={l} value={l}>{l}</option>)}
@@ -1013,10 +1055,12 @@ export function Prendas() {
         <table className="responsive">
           <thead>
             <tr>
-              <th>Nombre</th>
               <th>Línea</th>
               <th>Sublínea</th>
-              <th>Vida útil (meses)</th>
+              <th>Nombre</th>
+              <th>Marca</th>
+              <th>Modelo</th>
+              <th>Vida Útil</th>
               <th>Descripción</th>
               <th />
             </tr>
@@ -1024,10 +1068,12 @@ export function Prendas() {
           <tbody>
             {filtered.map((r) => (
               <tr key={r.id}>
-                <td data-label="Nombre"><b>{r.nombre}</b></td>
                 <td data-label="Línea">{r.tipo ? <span className="badge">{r.tipo}</span> : <span className="muted">-</span>}</td>
                 <td data-label="Sublínea">{r.sublinea || <span className="muted">-</span>}</td>
-                <td data-label="Vida útil">{r.vida_util_meses ?? '-'}</td>
+                <td data-label="Nombre"><b>{r.nombre}</b></td>
+                <td data-label="Marca">{r.marca || <span className="muted">-</span>}</td>
+                <td data-label="Modelo">{r.modelo || <span className="muted">-</span>}</td>
+                <td data-label="Vida Útil">{r.vida_util_meses ? `${r.vida_util_meses} m` : <span className="muted">No aplica</span>}</td>
                 <td data-label="Descripción">{r.descripcion || '-'}</td>
                 <td className="actions-cell">
                   <div className="actions" style={{ justifyContent: 'flex-end' }}>
@@ -1042,7 +1088,7 @@ export function Prendas() {
                 </td>
               </tr>
             ))}
-            {!filtered.length && <tr><td colSpan={6} className="empty-cell muted">Sin prendas registradas</td></tr>}
+            {!filtered.length && <tr><td colSpan={8} className="empty-cell muted">Sin prendas registradas</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1173,7 +1219,7 @@ export function Personal() {
               className={`btn${selectedIds.size ? ' primary' : ''}`}
               onClick={() => setEntregarModal(true)}
             >
-              🧥 {selectedIds.size ? `Entregar prenda (${selectedIds.size})` : 'Entregar prenda a varios'}
+              🧥 {selectedIds.size ? `Entregar Prenda (${selectedIds.size})` : 'Entregar Prenda a Varios'}
             </button>
           )}
           {can('personal', 'escribir') && (
@@ -1196,8 +1242,8 @@ export function Personal() {
         <div className="bulk-bar">
           <span><b>{selectedIds.size}</b> persona{selectedIds.size === 1 ? '' : 's'} marcada{selectedIds.size === 1 ? '' : 's'}</span>
           <div className="actions">
-            <button type="button" className="btn sm primary" onClick={() => setEntregarModal(true)}>🧥 Entregar prenda (unitaria por ficha)</button>
-            <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>Limpiar selección</button>
+            <button type="button" className="btn sm primary" onClick={() => setEntregarModal(true)}>🧥 Entregar Prenda (Unitaria por Ficha)</button>
+            <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>Limpiar Selección</button>
           </div>
         </div>
       )}
@@ -1344,10 +1390,7 @@ export function PersonalFicha() {
       required: true,
       optionsFrom: {
         resource: 'prendas',
-        label: (r) => {
-          const path = formatTipoPath(r.tipo, r.sublinea);
-          return path ? `${r.nombre} (${path})` : r.nombre;
-        },
+        label: formatPrendaOption,
       },
     },
     { name: 'talla', label: 'Talla' },
@@ -1374,13 +1417,13 @@ export function PersonalFicha() {
             <button
               type="button"
               className="btn primary"
-              onClick={() => setEditVest({ cantidad: 1, estado: 'bueno', fecha_entrega: todayIso() })}
+              onClick={() => setEditVest({ cantidad: 1, estado: 'nuevo', fecha_entrega: todayIso() })}
             >
-              + Entregar prenda
+              + Entregar Prenda
             </button>
           )}
           {can('reportes') && (
-            <button type="button" className="btn" onClick={() => openPdf(`/vestimenta/${p.id}`)}>PDF vestimenta</button>
+            <button type="button" className="btn" onClick={() => openPdf(`/vestimenta/${p.id}`)}>PDF Vestimenta</button>
           )}
         </div>
       </div>
@@ -1424,7 +1467,14 @@ export function PersonalFicha() {
             <tbody>
               {vestimenta.map((v) => (
                 <tr key={v.id}>
-                  <td data-label="Prenda"><b>{v.prenda}</b></td>
+                  <td data-label="Prenda">
+                    <div>
+                      <b>{v.prenda}</b>
+                      {(v.prenda_marca || v.prenda_modelo) && (
+                        <div className="muted" style={{ fontSize: '0.76rem' }}>{[v.prenda_marca, v.prenda_modelo].filter(Boolean).join(' · ')}</div>
+                      )}
+                    </div>
+                  </td>
                   <td data-label="Línea / Sublínea">{formatTipoPath(v.prenda_tipo, v.prenda_sublinea) || <span className="muted">-</span>}</td>
                   <td data-label="Talla">{v.talla || '-'}</td>
                   <td data-label="Cant.">{v.cantidad ?? 1}</td>
@@ -1549,7 +1599,7 @@ export function Vestimenta() {
   const filtered = useMemo(() => {
     if (!q.trim()) return rows;
     const qn = normText(q);
-    return rows.filter((r) => normText(`${r.persona || ''} ${r.prenda || ''} ${r.prenda_tipo || ''} ${r.prenda_sublinea || ''} ${r.talla || ''} ${r.cuartel || ''}`).includes(qn));
+    return rows.filter((r) => normText(`${r.persona || ''} ${r.prenda || ''} ${r.prenda_tipo || ''} ${r.prenda_sublinea || ''} ${r.prenda_marca || ''} ${r.prenda_modelo || ''} ${r.talla || ''} ${r.cuartel || ''}`).includes(qn));
   }, [rows, q]);
 
   const fields = [
@@ -1560,10 +1610,7 @@ export function Vestimenta() {
       required: true,
       optionsFrom: {
         resource: 'prendas',
-        label: (r) => {
-          const path = formatTipoPath(r.tipo, r.sublinea);
-          return path ? `${r.nombre} (${path})` : r.nombre;
-        },
+        label: formatPrendaOption,
       },
     },
     { name: 'talla', label: 'Talla' },
@@ -1582,8 +1629,8 @@ export function Vestimenta() {
         <div className="actions">
           {can('vestimenta', 'escribir') && (
             <>
-              <button type="button" className="btn primary" onClick={() => setMasivaOpen(true)}>🧥 + Entregar a varios</button>
-              <button type="button" className="btn" onClick={() => setEdit({ cantidad: 1, estado: 'bueno', fecha_entrega: todayIso(), ...(personalId ? { personal_id: personalId } : {}) })}>+ Individual</button>
+              <button type="button" className="btn primary" onClick={() => setMasivaOpen(true)}>🧥 + Entregar a Varios</button>
+              <button type="button" className="btn" onClick={() => setEdit({ cantidad: 1, estado: 'nuevo', fecha_entrega: todayIso(), ...(personalId ? { personal_id: personalId } : {}) })}>+ Individual</button>
             </>
           )}
         </div>
@@ -1602,7 +1649,7 @@ export function Vestimenta() {
         </select>
         <select value={estado} onChange={(e) => setFilter('estado', e.target.value)}>
           <option value="">Estado: todos</option>
-          {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{s}</option>)}
+          {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
         </select>
         {hasFilters && <button type="button" className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
       </div>
@@ -1628,7 +1675,14 @@ export function Vestimenta() {
                 <td data-label="Personal">
                   {can('personal') ? <Link to={`/personal/${r.personal_id}`} className="link-primary">{r.persona}</Link> : r.persona}
                 </td>
-                <td data-label="Prenda"><b>{r.prenda}</b></td>
+                <td data-label="Prenda">
+                  <div>
+                    <b>{r.prenda}</b>
+                    {(r.prenda_marca || r.prenda_modelo) && (
+                      <div className="muted" style={{ fontSize: '0.76rem' }}>{[r.prenda_marca, r.prenda_modelo].filter(Boolean).join(' · ')}</div>
+                    )}
+                  </div>
+                </td>
                 <td data-label="Línea / Sublínea">{formatTipoPath(r.prenda_tipo, r.prenda_sublinea) || <span className="muted">-</span>}</td>
                 <td data-label="Talla">{r.talla || '-'}</td>
                 <td data-label="Cant.">{r.cantidad ?? 1}</td>

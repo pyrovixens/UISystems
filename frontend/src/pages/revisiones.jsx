@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf, notifyRevisionesChanged } from '../api.js';
-import { Badge, Modal, SearchInput, useOptions, useUi } from '../components/ui.jsx';
+import { Badge, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { useAuth } from '../auth.jsx';
 
 const TIPOS = [
@@ -9,10 +9,10 @@ const TIPOS = [
   ['faltante', 'Faltante'],
   ['cuadratura', 'Cuadratura'],
   ['chequeo', 'Chequeo'],
-  ['ingreso_inventario', 'Ingreso inventario'],
-  ['ajuste_inventario', 'Ajuste inventario'],
-  ['traslado_inventario', 'Traslado de inventario'],
-  ['importacion_inventario', 'Carga masiva Excel'],
+  ['ingreso_inventario', 'Ingreso de Inventario'],
+  ['ajuste_inventario', 'Ajuste de Inventario'],
+  ['traslado_inventario', 'Traslado de Inventario'],
+  ['importacion_inventario', 'Carga Masiva Excel'],
 ];
 const TIPO_LABEL = Object.fromEntries(TIPOS);
 const PRIORIDADES = ['critica', 'alta', 'media', 'baja'];
@@ -168,7 +168,7 @@ export function Revisiones() {
           </select>
           <select value={prioridad} onChange={(e) => setFilter('prioridad', e.target.value)}>
             <option value="">Prioridad: todas</option>
-            {PRIORIDADES.map((p) => <option key={p} value={p}>{p}</option>)}
+            {PRIORIDADES.map((p) => <option key={p} value={p}>{formatLabel(p)}</option>)}
           </select>
           <select value={unidadId} onChange={(e) => setFilter('unidad_id', e.target.value)}>
             <option value="">Unidad: todas</option>
@@ -292,7 +292,7 @@ function RevisionDetalleModal({ rv, canReview, onClose, onUpdated }) {
     setSaving(true);
     try {
       await api(`/revisiones/${rv.id}`, { method: 'PUT', body: { estado, comentario_supervisor: comentario } });
-      toast.success(`Escalamiento #${rv.id} marcado como "${estado.replaceAll('_', ' ')}"`);
+      toast.success(`Escalamiento #${rv.id} marcado como "${formatLabel(estado)}"`);
       onUpdated();
       onClose();
     } catch (e) {
@@ -305,12 +305,12 @@ function RevisionDetalleModal({ rv, canReview, onClose, onUpdated }) {
 
   return (
     <Modal title={`Escalamiento N° ${rv.id} · ${TIPO_LABEL[rv.tipo] || rv.tipo}`} onClose={onClose}
-      footer={<>
+      footer={(close) => <>
         {can('reportes') && <button className="btn" onClick={() => openPdf(`/revision/${rv.id}`)}>Exportar PDF</button>}
-        <button className="btn" onClick={onClose}>Cerrar</button>
+        <button className="btn" onClick={() => close()}>Cerrar</button>
         {canReview && (
           <>
-            <button className="btn" disabled={saving} onClick={() => marcar('en_revision')}>👁️ En revisión</button>
+            <button className="btn" disabled={saving} onClick={() => marcar('en_revision')}>👁️ En Revisión</button>
             <button className="btn danger" disabled={saving} onClick={() => marcar('observado')}>⚠️ Observar</button>
             <button className="btn primary" disabled={saving} onClick={() => marcar('revisado')}>✅ Aprobar / Revisado</button>
           </>

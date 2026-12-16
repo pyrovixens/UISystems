@@ -76,7 +76,7 @@ export const RESOURCES = {
   prendas: {
     alias: 'pr',
     table: 'prendas',
-    fields: ['nombre', 'tipo', 'sublinea', 'descripcion', 'vida_util_meses'],
+    fields: ['nombre', 'tipo', 'sublinea', 'marca', 'modelo', 'descripcion', 'vida_util_meses'],
     required: ['nombre'],
     list: 'SELECT pr.* FROM prendas pr',
     order: "COALESCE(pr.tipo, '~'), COALESCE(pr.sublinea, '~'), pr.nombre",
@@ -88,7 +88,8 @@ export const RESOURCES = {
     fields: ['personal_id', 'prenda_id', 'talla', 'cantidad', 'fecha_entrega', 'fecha_vencimiento', 'estado'],
     required: ['personal_id', 'prenda_id'],
     list: `SELECT v.*, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rut, c.nombre AS cuartel,
-            pr.nombre AS prenda, pr.tipo AS prenda_tipo, pr.sublinea AS prenda_sublinea
+            pr.nombre AS prenda, pr.tipo AS prenda_tipo, pr.sublinea AS prenda_sublinea,
+            pr.marca AS prenda_marca, pr.modelo AS prenda_modelo
            FROM vestimenta v
            JOIN personal p ON p.id = v.personal_id
            LEFT JOIN cuarteles c ON c.id = p.cuartel_id

@@ -4,17 +4,122 @@ import { api, notifyRevisionesChanged } from '../api.js';
 import { useAuth } from '../auth.jsx';
 
 const UiCtx = createContext(null);
+const ModalCloseCtx = createContext(null);
+
+const LABELS_ES = {
+  // Estados generales e ítems
+  nuevo: 'Nuevo',
+  bueno: 'Bueno',
+  regular: 'Regular',
+  danado: 'Dañado',
+  faltante: 'Faltante',
+  ok: 'OK',
+  // Estados de unidad y fallas
+  operativa: 'Operativa',
+  con_observaciones: 'Con Observaciones',
+  fuera_de_servicio: 'Fuera de Servicio',
+  abierta: 'Abierta',
+  en_reparacion: 'En Reparación',
+  cerrada: 'Cerrada',
+  // Severidades y prioridades
+  baja: 'Baja',
+  media: 'Media',
+  alta: 'Alta',
+  critica: 'Crítica',
+  // Estados y tipos de revisión
+  pendiente: 'Pendiente',
+  en_revision: 'En Revisión',
+  revisado: 'Revisado',
+  observado: 'Observado',
+  falla: 'Falla',
+  chequeo: 'Chequeo',
+  cuadratura: 'Cuadratura',
+  conforme: 'Conforme',
+  ingreso_inventario: 'Ingreso de Inventario',
+  ajuste_inventario: 'Ajuste de Inventario',
+  traslado_inventario: 'Traslado de Inventario',
+  importacion_inventario: 'Importación de Inventario',
+  // Categorías y tipos de unidad
+  herramienta: 'Herramienta',
+  epp: 'EPP',
+  comunicaciones: 'Comunicaciones',
+  medico: 'Médico',
+  vehiculo: 'Vehículo',
+  mobiliario: 'Mobiliario',
+  infraestructura: 'Infraestructura',
+  otro: 'Otro',
+  oficina: 'Oficina',
+  bodega: 'Bodega',
+  // Acciones de auditoría y permisos
+  leer: 'Leer',
+  escribir: 'Escribir',
+  modificar: 'Modificar',
+  borrar: 'Borrar',
+  crear: 'Crear',
+  actualizar: 'Actualizar',
+  error: 'Error',
+  revisar: 'Revisar',
+  login: 'Inicio de Sesión',
+  logout: 'Cierre de Sesión',
+  logout_inactividad: 'Cierre por Inactividad',
+  login_bloqueado: 'Acceso Bloqueado',
+  traslado_masivo: 'Traslado Masivo',
+  importar_excel: 'Importar Excel',
+  cambiar_password: 'Cambiar Contraseña',
+  // Módulos
+  usuarios: 'Usuarios',
+  roles: 'Roles',
+  cuarteles: 'Cuarteles',
+  unidades: 'Unidades',
+  implementos: 'Implementos',
+  inventario: 'Inventario',
+  personal: 'Personal',
+  dotaciones: 'Dotaciones',
+  prendas: 'Prendas',
+  vestimenta: 'Vestimenta',
+  chequeos: 'Chequeos',
+  fallas: 'Fallas',
+  revisiones: 'Revisiones',
+  reglas: 'Reglas',
+  reportes: 'Reportes',
+  auditoria: 'Auditoría',
+};
+
+export function formatLabel(v) {
+  if (v == null || v === '') return '';
+  const raw = String(v).trim();
+  const key = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '_');
+  if (LABELS_ES[key]) return LABELS_ES[key];
+  const spaced = raw.replaceAll('_', ' ');
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
 
 export function UiProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const [confirmState, setConfirmState] = useState(null);
   const seq = useRef(0);
+  const timersRef = useRef(new Map());
+
+  const dismissToast = useCallback((id) => {
+    const t = timersRef.current.get(id);
+    if (t) { clearTimeout(t); timersRef.current.delete(id); }
+    setToasts((list) => list.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
+    setTimeout(() => {
+      setToasts((list) => list.filter((x) => x.id !== id));
+    }, 280);
+  }, []);
 
   const push = useCallback((type, msg, duration = 4500) => {
     const id = ++seq.current;
-    setToasts((t) => [...t, { id, type, msg }]);
-    if (duration > 0) setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), duration);
-  }, []);
+    setToasts((t) => [...t, { id, type, msg, leaving: false }]);
+    if (duration > 0) {
+      const timer = setTimeout(() => {
+        timersRef.current.delete(id);
+        dismissToast(id);
+      }, duration);
+      timersRef.current.set(id, timer);
+    }
+  }, [dismissToast]);
 
   useEffect(() => {
     const onToast = (e) => push(e.detail?.type || 'info', e.detail?.msg || '');
@@ -29,7 +134,7 @@ export function UiProvider({ children }) {
     info: (m, d) => push('info', m, d),
   };
 
-  const confirm = useCallback((message, { title = 'Confirmar acción', confirmText = 'Confirmar', danger = true } = {}) => new Promise((resolve) => {
+  const confirm = useCallback((message, { title = 'Confirmar Acción', confirmText = 'Confirmar', danger = true } = {}) => new Promise((resolve) => {
     setConfirmState({ title, message, confirmText, danger, resolve });
   }), []);
 
@@ -43,17 +148,17 @@ export function UiProvider({ children }) {
       {children}
       <div className="toast-wrap" role="status" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.type}`}>
+          <div key={t.id} className={`toast ${t.type}${t.leaving ? ' toast-leaving' : ''}`}>
             <span>{t.msg}</span>
-            <button onClick={() => setToasts((list) => list.filter((x) => x.id !== t.id))} aria-label="Cerrar">×</button>
+            <button onClick={() => dismissToast(t.id)} aria-label="Cerrar">×</button>
           </div>
         ))}
       </div>
       {confirmState && (
         <Modal title={confirmState.title} small onClose={() => closeConfirm(false)}
-          footer={<>
-            <button className="btn" onClick={() => closeConfirm(false)}>Cancelar</button>
-            <button className={`btn ${confirmState.danger ? 'danger-solid' : 'primary'}`} onClick={() => closeConfirm(true)}>{confirmState.confirmText}</button>
+          footer={(close) => <>
+            <button className="btn" onClick={() => close(() => closeConfirm(false))}>Cancelar</button>
+            <button className={`btn ${confirmState.danger ? 'danger-solid' : 'primary'}`} onClick={() => close(() => closeConfirm(true))}>{confirmState.confirmText}</button>
           </>}>
           <p style={{ margin: 0 }}>{confirmState.message}</p>
         </Modal>
@@ -67,7 +172,7 @@ export const useUi = () => useContext(UiCtx);
 export const Badge = ({ v }) => {
   if (v == null || v === '') return <span className="muted">-</span>;
   const cls = String(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, '_');
-  return <span className={`badge b-${cls}`}>{String(v).replaceAll('_', ' ')}</span>;
+  return <span className={`badge b-${cls}`}>{formatLabel(v)}</span>;
 };
 
 export function SearchInput({ value, onChange, placeholder = 'Buscar…' }) {
@@ -82,25 +187,45 @@ export function SearchInput({ value, onChange, placeholder = 'Buscar…' }) {
 }
 
 export function Modal({ title, onClose, children, footer, small, large }) {
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+
+  const requestClose = useCallback((after) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    setTimeout(() => {
+      if (typeof after === 'function') after();
+      else onClose?.();
+    }, 190);
+  }, [onClose]);
+
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') requestClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-  const cls = `modal${small ? ' sm' : large ? ' lg' : ''}`;
+  }, [requestClose]);
+
+  const cls = `modal${small ? ' sm' : large ? ' lg' : ''}${closing ? ' closing' : ''}`;
+  const renderedFooter = typeof footer === 'function' ? footer(requestClose) : footer;
+
   return (
-    <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={cls}>
-        <div className="modal-head">
-          <h2>{title}</h2>
-          <button type="button" className="icon-close" onClick={onClose} title="Cerrar" aria-label="Cerrar ventana">×</button>
+    <ModalCloseCtx.Provider value={requestClose}>
+      <div className={`modal-bg${closing ? ' closing' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && requestClose()}>
+        <div className={cls}>
+          <div className="modal-head">
+            <h2>{title}</h2>
+            <button type="button" className="icon-close" onClick={() => requestClose()} title="Cerrar" aria-label="Cerrar ventana">×</button>
+          </div>
+          {children}
+          {renderedFooter && <div className="foot">{renderedFooter}</div>}
         </div>
-        {children}
-        {footer && <div className="foot">{footer}</div>}
       </div>
-    </div>
+    </ModalCloseCtx.Provider>
   );
 }
+
+export const useModalClose = () => useContext(ModalCloseCtx);
 
 /** Carga opciones { value, label } desde un recurso de la API. */
 export function useOptions(resource, labelFn) {
@@ -277,7 +402,7 @@ function Field({ f, value, onChange, isEdit = false }) {
   if (f.allowNoAplica && noAplica) {
     input = <input type="text" value="No aplica" disabled className="input-na" aria-label={`${f.label}: No aplica`} />;
   } else if (f.optionsFrom || f.searchable) {
-    const normOpts = options.map((o) => (typeof o === 'string' ? { value: o, label: o.replaceAll('_', ' ') } : o));
+    const normOpts = options.map((o) => (typeof o === 'string' ? { value: o, label: formatLabel(o) } : o));
     input = (
       <SearchSelect
         options={normOpts}
@@ -293,7 +418,7 @@ function Field({ f, value, onChange, isEdit = false }) {
       <select {...common}>
         <option value="">{f.emptyLabel || '— Seleccionar —'}</option>
         {options.map((o) => (typeof o === 'string'
-          ? <option key={o} value={o}>{o.replaceAll('_', ' ')}</option>
+          ? <option key={o} value={o}>{formatLabel(o)}</option>
           : <option key={o.value} value={o.value}>{o.label}</option>))}
       </select>
     );
@@ -337,27 +462,34 @@ function Field({ f, value, onChange, isEdit = false }) {
   );
 }
 
-export function FormModal({ title, fields, initial, onSave, onClose }) {
+function FormModalBody({ fields, initial, onSave }) {
+  const requestClose = useModalClose();
   const [data, setData] = useState(initial || {});
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const submit = async (e) => {
     e.preventDefault();
     setSaving(true); setErr('');
-    try { await onSave(data); onClose(); } catch (ex) { setErr(ex.message); } finally { setSaving(false); }
+    try { await onSave(data); requestClose(); } catch (ex) { setErr(ex.message); } finally { setSaving(false); }
   };
   return (
+    <form onSubmit={submit}>
+      {err && <div className="error">{err}</div>}
+      <div className="form-grid">
+        {fields.map((f) => <Field key={f.name} f={f} value={data[f.name]} isEdit={!!initial?.id} onChange={(v) => setData((d) => ({ ...d, [f.name]: v }))} />)}
+      </div>
+      <div className="foot">
+        <button type="button" className="btn" onClick={() => requestClose()}>Cancelar</button>
+        <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
+      </div>
+    </form>
+  );
+}
+
+export function FormModal({ title, fields, initial, onSave, onClose }) {
+  return (
     <Modal title={title} onClose={onClose}>
-      <form onSubmit={submit}>
-        {err && <div className="error">{err}</div>}
-        <div className="form-grid">
-          {fields.map((f) => <Field key={f.name} f={f} value={data[f.name]} isEdit={!!initial?.id} onChange={(v) => setData((d) => ({ ...d, [f.name]: v }))} />)}
-        </div>
-        <div className="foot">
-          <button type="button" className="btn" onClick={onClose}>Cancelar</button>
-          <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
-        </div>
-      </form>
+      <FormModalBody fields={fields} initial={initial} onSave={onSave} />
     </Modal>
   );
 }
@@ -462,7 +594,7 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
           </tbody>
         </table>
       </div>
-      {edit && <FormModal title={edit.id ? `Editar ${title}` : `Nuevo registro · ${title}`} fields={fields} initial={edit} onSave={save} onClose={() => setEdit(null)} />}
+      {edit && <FormModal title={edit.id ? `Editar ${title}` : `Nuevo Registro · ${title}`} fields={fields} initial={edit} onSave={save} onClose={() => setEdit(null)} />}
     </>
   );
 }
@@ -474,7 +606,7 @@ function FilterSelect({ f, value, onChange }) {
     <select value={value || ''} onChange={(e) => onChange(e.target.value)}>
       <option value="">{f.label}: todos</option>
       {options.map((o) => (typeof o === 'string'
-        ? <option key={o} value={o}>{o.replaceAll('_', ' ')}</option>
+        ? <option key={o} value={o}>{formatLabel(o)}</option>
         : <option key={o.value} value={o.value}>{o.label}</option>))}
     </select>
   );

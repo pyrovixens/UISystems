@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS prendas (
   nombre TEXT NOT NULL,
   tipo TEXT,
   sublinea TEXT,
+  marca TEXT,
+  modelo TEXT,
   descripcion TEXT,
   vida_util_meses INTEGER
 );

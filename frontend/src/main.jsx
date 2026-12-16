@@ -16,7 +16,7 @@ import { Revisiones } from './pages/revisiones.jsx';
 // Menú: [ramaId, etiquetaGrupo, [[ruta, etiqueta, módulo requerido (leer), componente]]]
 const MENU = [
   ['general', 'General', [
-    ['/', 'Panel de control', null, Dashboard],
+    ['/', 'Panel de Control', null, Dashboard],
     ['/revisiones', 'Revisión Supervisor', null, Revisiones],
   ]],
   ['operacion', 'Operación', [
@@ -24,16 +24,16 @@ const MENU = [
     ['/dotaciones', 'Dotaciones', 'dotaciones', Dotaciones],
   ]],
   ['inventario', 'Inventario', [
-    ['/inventario', 'Inventario por unidad', 'inventario', Inventario], ['/implementos', 'Inventario general', 'implementos', Implementos],
-    ['/chequeos', 'Chequeo y cuadratura', 'chequeos', Chequeos], ['/fallas', 'Reportes de falla', 'fallas', Fallas],
+    ['/inventario', 'Inventario por Unidad', 'inventario', Inventario], ['/implementos', 'Inventario General', 'implementos', Implementos],
+    ['/chequeos', 'Chequeo y Cuadratura', 'chequeos', Chequeos], ['/fallas', 'Reportes de Falla', 'fallas', Fallas],
   ]],
   ['personal', 'Personal', [
     ['/personal', 'Personal', 'personal', Personal], ['/vestimenta', 'Vestimenta', 'vestimenta', Vestimenta],
-    ['/prendas', 'Catálogo prendas', 'prendas', Prendas],
+    ['/prendas', 'Catálogo de Prendas', 'prendas', Prendas],
   ]],
   ['administracion', 'Administración', [
-    ['/usuarios', 'Usuarios', 'usuarios', Usuarios], ['/roles', 'Roles y permisos', 'roles', Roles],
-    ['/reglas', 'Reglas de medidas', 'reglas', Reglas], ['/auditoria', 'Auditoría', 'auditoria', Auditoria],
+    ['/usuarios', 'Usuarios', 'usuarios', Usuarios], ['/roles', 'Roles y Permisos', 'roles', Roles],
+    ['/reglas', 'Reglas de Medidas', 'reglas', Reglas], ['/auditoria', 'Auditoría', 'auditoria', Auditoria],
   ]],
 ];
 
@@ -90,7 +90,7 @@ function Login() {
           <MiningIcon size={46} />
           <h1>IUP <span>Sistema</span></h1>
         </div>
-        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Sistema de Gestion Posturas</p>
+        <p className="muted" style={{ textAlign: 'center', marginTop: 2, marginBottom: 14 }}>Sistema de Gestión de Posturas</p>
         {razon && !err && (
           <div className={razon.cls === 'warn' ? 'error' : 'info-banner'} style={{ fontSize: '0.82rem' }}>{razon.msg}</div>
         )}
@@ -134,6 +134,8 @@ function Layout() {
   const [revPend, setRevPend] = useState(0);
   const [notifs, setNotifs] = useState({ no_leidas: 0, items: [] });
   const [showNotifs, setShowNotifs] = useState(false);
+  const [closingNotifs, setClosingNotifs] = useState(false);
+  const [leavingClaveBanner, setLeavingClaveBanner] = useState(false);
   const [showTheme, setShowTheme] = useState(false);
   const [leavingIds, setLeavingIds] = useState(() => new Set());
   const [menuOpen, setMenuOpen] = useState(false);
@@ -155,16 +157,36 @@ function Layout() {
     }
   };
 
-  useEffect(() => { setMenuOpen(false); setShowNotifs(false); }, [loc.pathname]);
+  const closeNotifs = () => {
+    if (!showNotifs || closingNotifs) return;
+    setClosingNotifs(true);
+    setTimeout(() => {
+      setShowNotifs(false);
+      setClosingNotifs(false);
+    }, 180);
+  };
+  const toggleNotifs = () => {
+    if (showNotifs) closeNotifs();
+    else { setClosingNotifs(false); setShowNotifs(true); }
+  };
+  const dismissClaveBanner = () => {
+    setLeavingClaveBanner(true);
+    setTimeout(() => {
+      setClavePorDefecto(false);
+      setLeavingClaveBanner(false);
+    }, 280);
+  };
+
+  useEffect(() => { setMenuOpen(false); setShowNotifs(false); setClosingNotifs(false); }, [loc.pathname]);
 
   useEffect(() => {
     if (!showNotifs) return;
-    const onDown = (e) => { if (notifRef.current && !notifRef.current.contains(e.target)) setShowNotifs(false); };
-    const onKey = (e) => { if (e.key === 'Escape') setShowNotifs(false); };
+    const onDown = (e) => { if (notifRef.current && !notifRef.current.contains(e.target)) closeNotifs(); };
+    const onKey = (e) => { if (e.key === 'Escape') closeNotifs(); };
     document.addEventListener('mousedown', onDown);
     window.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); };
-  }, [showNotifs]);
+  }, [showNotifs, closingNotifs]); // eslint-disable-line
 
   useEffect(() => {
     const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => { });
@@ -249,7 +271,7 @@ function Layout() {
           <div key={ramaId}><div className="group">{group}</div>
             {its.map(([to, label]) => (
               <NavLink key={to} to={to} end={to === '/'}>
-                <span>{to === '/revisiones' && !isSup ? 'En revisión (míos)' : label}</span>
+                <span>{to === '/revisiones' && !isSup ? 'En Revisión (Míos)' : label}</span>
                 {to === '/fallas' && fallas > 0 && <span className="pill-count">{fallas}</span>}
                 {to === '/revisiones' && revPend > 0 && <span className="pill-count">{revPend}</span>}
               </NavLink>
@@ -272,20 +294,20 @@ function Layout() {
               🎨
             </button>
             <div className="notif-anchor" ref={notifRef}>
-              <button type="button" className="btn sm" onClick={() => setShowNotifs((v) => !v)} title="Avisos de estatus" aria-expanded={showNotifs}>
+              <button type="button" className="btn sm" onClick={toggleNotifs} title="Avisos de Estatus" aria-expanded={showNotifs}>
                 🔔 {notifs.no_leidas > 0 && <span className="pill-count">{notifs.no_leidas}</span>}
               </button>
               {showNotifs && (
-                <div className="notif-popover" role="dialog" aria-label="Avisos de estatus">
+                <div className={`notif-popover${closingNotifs ? ' closing' : ''}`} role="dialog" aria-label="Avisos de Estatus">
                   <div className="notif-pop-head">
                     <span>Avisos ({unreadNotifs.length})</span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       {unreadNotifs.length > 0 && (
                         <button type="button" className="btn sm" style={{ minHeight: '1.85rem', padding: '0.15rem 0.55rem', fontSize: '0.75rem' }} onClick={marcarTodasLeidas}>
-                          Marcar leídas
+                          Marcar Leídas
                         </button>
                       )}
-                      <button type="button" className="icon-close sm" onClick={() => setShowNotifs(false)} title="Cerrar" aria-label="Cerrar avisos">×</button>
+                      <button type="button" className="icon-close sm" onClick={closeNotifs} title="Cerrar" aria-label="Cerrar avisos">×</button>
                     </div>
                   </div>
                   <div className="notif-pop-body">
@@ -313,9 +335,9 @@ function Layout() {
         </div>
         <div className="content">
           {clavePorDefecto && (
-            <div className="error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span>⚠️ Estás usando la contraseña inicial por defecto. Por seguridad, cámbiala en <NavLink to="/perfil" className="link-primary">Mi perfil</NavLink>.</span>
-              <button type="button" className="icon-close sm" onClick={() => setClavePorDefecto(false)} aria-label="Cerrar aviso">×</button>
+            <div className={`error anim-banner${leavingClaveBanner ? ' notif-leaving' : ''}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span>⚠️ Estás usando la contraseña inicial por defecto. Por seguridad, cámbiala en <NavLink to="/perfil" className="link-primary">Mi Perfil</NavLink>.</span>
+              <button type="button" className="icon-close sm" onClick={dismissClaveBanner} aria-label="Cerrar aviso">×</button>
             </div>
           )}
           <Routes>

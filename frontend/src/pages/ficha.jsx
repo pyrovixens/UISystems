@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf, downloadExcel } from '../api.js';
-import { Badge } from '../components/ui.jsx';
+import { Badge, formatLabel } from '../components/ui.jsx';
 import { NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
@@ -98,7 +98,7 @@ export function UnidadFicha() {
       <div className="card">
         <div className="meta-grid">
           <div className="meta-item"><div className="k">Cuartel</div><div className="v">{u.cuartel || '-'}</div></div>
-          <div className="meta-item"><div className="k">Tipo</div><div className="v">{u.tipo || '-'}</div></div>
+          <div className="meta-item"><div className="k">Tipo</div><div className="v">{formatLabel(u.tipo) || '-'}</div></div>
           <div className="meta-item"><div className="k">Patente</div><div className="v">{u.patente || '-'}</div></div>
           <div className="meta-item"><div className="k">Fallas activas</div><div className="v" style={{ color: u.fallas_abiertas ? 'var(--danger)' : 'var(--verde)' }}>{u.fallas_abiertas}</div></div>
           {inventario !== null && (
@@ -141,7 +141,7 @@ export function UnidadFicha() {
                 {inventario.map((it) => (
                   <tr key={it.id}>
                     <td data-label={lbl('implemento', 'Implemento')}><b>{it.implemento}</b></td>
-                    <td data-label={lbl('categoria', 'Categoría')}>{it.categoria}</td>
+                    <td data-label={lbl('categoria', 'Categoría')}>{formatLabel(it.categoria)}</td>
                     <td data-label={lbl('cantidad_esperada', 'Esperado')}>{it.cantidad_esperada}</td>
                     <td data-label={lbl('cantidad_actual', 'Actual')}>{it.cantidad_actual}</td>
                     <td data-label={lbl('diferencia', 'Dif.')}><b style={{ color: it.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{it.diferencia > 0 ? '+' : ''}{it.diferencia}</b></td>
@@ -180,7 +180,7 @@ export function UnidadFicha() {
                 <tr key={f.id}>
                   <td data-label="N°">{f.id}</td>
                   <td data-label="Fecha">{f.fecha}</td>
-                  <td data-label="Falla"><div><b>{f.titulo}</b><div className="muted">{f.categoria}{f.implemento ? ` · ${f.implemento}` : ''}</div></div></td>
+                  <td data-label="Falla"><div><b>{f.titulo}</b><div className="muted">{formatLabel(f.categoria)}{f.implemento ? ` · ${f.implemento}` : ''}</div></div></td>
                   <td data-label="Severidad"><Badge v={f.severidad} /></td>
                   <td data-label="Estado"><Badge v={f.estado} /></td>
                   <td data-label="Medida sugerida" style={{ maxWidth: 320 }}>{f.medida_sugerida}</td>
@@ -232,7 +232,7 @@ export function UnidadFicha() {
                 <tr key={c.id}>
                   <td data-label="N°">{c.id}</td>
                   <td data-label="Fecha">{c.fecha}</td>
-                  <td data-label="Tipo">{c.tipo}</td>
+                  <td data-label="Tipo">{formatLabel(c.tipo)}</td>
                   <td data-label="Responsable">{c.responsable || '-'}</td>
                   <td data-label="Resultado"><Badge v={c.resultado} /></td>
                   <td data-label="Obs.">{c.observaciones_count}</td>
