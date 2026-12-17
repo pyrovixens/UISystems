@@ -187,9 +187,13 @@ export function SearchInput({ value, onChange, placeholder = 'Buscar…' }) {
   );
 }
 
+const modalStack = [];
+
 export function Modal({ title, onClose, children, footer, small, large }) {
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
+  const tokenRef = useRef(null);
+  if (!tokenRef.current) tokenRef.current = Symbol('modal');
 
   const requestClose = useCallback((after) => {
     if (closingRef.current) return;
@@ -202,12 +206,27 @@ export function Modal({ title, onClose, children, footer, small, large }) {
   }, [onClose]);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') requestClose(); };
+    const token = tokenRef.current;
+    modalStack.push(token);
+    return () => {
+      const idx = modalStack.lastIndexOf(token);
+      if (idx !== -1) modalStack.splice(idx, 1);
+    };
+  }, []);
+
+  useEffect(() => {
+    const token = tokenRef.current;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && modalStack[modalStack.length - 1] === token) {
+        requestClose();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [requestClose]);
 
   const cls = `modal${small ? ' sm' : large ? ' lg' : ''}${closing ? ' closing' : ''}`;
+  const renderedChildren = typeof children === 'function' ? children(requestClose) : children;
   const renderedFooter = typeof footer === 'function' ? footer(requestClose) : footer;
 
   return (
@@ -218,7 +237,7 @@ export function Modal({ title, onClose, children, footer, small, large }) {
             <h2>{title}</h2>
             <button type="button" className="icon-close" onClick={() => requestClose()} title="Cerrar" aria-label="Cerrar ventana">×</button>
           </div>
-          {children}
+          {renderedChildren}
           {renderedFooter && <div className="foot">{renderedFooter}</div>}
         </div>
       </div>

@@ -503,4 +503,70 @@ test('flujo completo', async (t) => {
   const prStillAssigned = (await call(`/prendas/${prResc.data.id}`, { token })).data;
   assert.equal(prStillAssigned.tipo, null);
   assert.equal(prStillAssigned.sublinea, null);
+
+  // ---------- Regresiones de seguridad, RBAC, validaciones y limpieza de sesiones ----------
+
+  // 1) Dashboard respeta RBAC por módulo (no filtra datos ni alertas de módulos sin permiso de lectura)
+  const rolMin = await call('/roles', {
+    method: 'POST', token,
+    body: { nombre: 'Solo Cuarteles', permisos: { cuarteles: { leer: true } } },
+  });
+  assert.equal(rolMin.status, 201);
+  const uMin = await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'solo_cuarteles', password: 'User1234', nombre: 'Usuario Mínimo', rol_id: rolMin.data.id },
+  });
+  assert.equal(uMin.status, 201);
+  const minToken = (await call('/auth/login', { method: 'POST', body: { username: 'solo_cuarteles', password: 'User1234' } })).data.token;
+  const minDash = (await call('/dashboard', { token: minToken })).data;
+  assert.ok(minDash.totales.cuarteles >= 2);
+  assert.equal(minDash.totales.unidades, null);
+  assert.equal(minDash.totales.operativas, null);
+  assert.equal(minDash.totales.personal, null);
+  assert.equal(minDash.totales.items, null);
+  assert.equal(minDash.totales.fallas_abiertas, null);
+  assert.deepEqual(minDash.ultimos_chequeos, []);
+  assert.ok(!minDash.alertas.some((a) => ['falla', 'vencimiento', 'vestimenta', 'cuadratura', 'revision'].includes(a.tipo)));
+
+  // 2) Usuario restringido a cuartel NO puede modificar/restablecer celdas de /campos/implementos (403)
+  const rolCampos = await call('/roles', {
+    method: 'POST', token,
+    body: { nombre: 'Encargado Cuartel', permisos: { implementos: { leer: true, modificar: true }, inventario: { leer: true, modificar: true } } },
+  });
+  assert.equal(rolCampos.status, 201);
+  await call('/usuarios', {
+    method: 'POST', token,
+    body: { username: 'enc_c1', password: 'User1234', nombre: 'Encargado C1', rol_id: rolCampos.data.id, cuartel_id: c1.id },
+  });
+  const encToken = (await call('/auth/login', { method: 'POST', body: { username: 'enc_c1', password: 'User1234' } })).data.token;
+  assert.equal((await call('/campos/implementos', { method: 'PUT', token: encToken, body: { campos: [{ clave: 'nombre', etiqueta: 'Hack', visible: 1 }] } })).status, 403);
+  assert.equal((await call('/campos/implementos/restablecer', { method: 'POST', token: encToken })).status, 403);
+
+  // 3) Protección de cuenta propia y último administrador activo en PUT /usuarios/:id
+  const meAdmin = (await call('/auth/me', { token })).data;
+  assert.equal((await call(`/usuarios/${meAdmin.id}`, { method: 'PUT', token, body: { activo: 0 } })).status, 400);
+  assert.equal((await call(`/usuarios/${meAdmin.id}`, { method: 'PUT', token, body: { username: '   ' } })).status, 400);
+  assert.equal((await call(`/usuarios/${meAdmin.id}`, { method: 'PUT', token, body: { rol_id: rolMin.data.id } })).status, 400);
+
+  // 4) Validación de cantidades numéricas negativas o no enteras
+  assert.equal((await call('/inventario', { method: 'POST', token, body: { unidad_id: b1.id, implemento_id: 1, cantidad_esperada: -2, cantidad_actual: 1 } })).status, 400);
+  assert.equal((await call('/inventario', { method: 'POST', token, body: { unidad_id: b1.id, implemento_id: 1, cantidad_esperada: 1.5, cantidad_actual: 1 } })).status, 400);
+  assert.equal((await call('/chequeos', { method: 'POST', token, body: { unidad_id: b1.id, tipo: 'chequeo', detalles: [{ inventario_id: invC1Item.id, cantidad_contada: -5, estado: 'ok' }] } })).status, 400);
+  assert.equal((await call('/vestimenta', { method: 'POST', token, body: { personal_id: persA.id, prenda_id: prResc.data.id, cantidad: 0 } })).status, 400);
+  assert.equal((await call('/vestimenta/masiva', { method: 'POST', token, body: { prenda_id: prResc.data.id, cantidad: -1, personal_ids: [persA.id] } })).status, 400);
+  assert.equal((await call('/prendas', { method: 'POST', token, body: { nombre: 'Prenda Inválida', vida_util_meses: 0 } })).status, 400);
+
+  // 5) Token por query string (?token=...) es rechazado (401)
+  assert.equal((await call(`/unidades?token=${encodeURIComponent(token)}`)).status, 401);
+
+  // 6) Limpieza automática de sesiones expiradas/revocadas al iniciar sesión
+  const oldTs = Date.now() - 24 * 3600 * 1000;
+  await db.run('INSERT INTO sesiones (jti, usuario_id, ip, user_agent, creada, ultima_actividad, revocada) VALUES (?,?,?,?,?,?,?)',
+    'expired-jti-test', meAdmin.id, '127.0.0.1', 'test', '2025-01-01 00:00:00', oldTs, 0);
+  await db.run('INSERT INTO sesiones (jti, usuario_id, ip, user_agent, creada, ultima_actividad, revocada) VALUES (?,?,?,?,?,?,?)',
+    'revoked-jti-test', meAdmin.id, '127.0.0.1', 'test', '2025-01-01 00:00:00', Date.now(), 1);
+  const reLogin = await call('/auth/login', { method: 'POST', body: { username: 'admin', password: 'admin123' } });
+  assert.equal(reLogin.status, 200);
+  assert.equal(await db.get('SELECT jti FROM sesiones WHERE jti = ?', 'expired-jti-test'), undefined);
+  assert.equal(await db.get('SELECT jti FROM sesiones WHERE jti = ?', 'revoked-jti-test'), undefined);
 });

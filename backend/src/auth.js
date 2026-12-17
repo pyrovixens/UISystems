@@ -102,7 +102,12 @@ export async function login(username, password, { ip = null, userAgent = null } 
   const jti = crypto.randomUUID();
   const now = Date.now();
   const ts = nowLocal();
+  const maxSessionMs = Math.max(
+    SECURITY_POLICY.session_max_hours * 3600 * 1000,
+    SECURITY_POLICY.idle_timeout_minutes * 60 * 1000,
+  );
   await db.run('UPDATE usuarios SET ultimo_acceso = ?, intentos_fallidos = 0, bloqueado_hasta = NULL WHERE id = ?', ts, u.id);
+  await db.run('DELETE FROM sesiones WHERE revocada = 1 OR ultima_actividad < ?', now - maxSessionMs);
   await db.run('INSERT INTO sesiones (jti, usuario_id, ip, user_agent, creada, ultima_actividad, revocada) VALUES (?,?,?,?,?,?,0)',
     jti, u.id, ip ? String(ip).slice(0, 64) : null, userAgent ? String(userAgent).slice(0, 200) : null, ts, now);
 
@@ -130,7 +135,7 @@ export async function revokeUserSessions(userId, exceptJti = null) {
 
 export async function authRequired(req, res, next) {
   const h = req.headers.authorization || '';
-  const token = h.startsWith('Bearer ') ? h.slice(7) : req.query.token;
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : null;
   if (!token) return res.status(401).json({ error: 'No autenticado', code: 'NO_TOKEN' });
   try {
     const payload = jwt.verify(token, SECRET);

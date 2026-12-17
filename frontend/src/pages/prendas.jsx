@@ -502,7 +502,7 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const submit = async (e) => {
+  const submit = async (e, closeModal) => {
     e.preventDefault();
     if (!String(data.nombre || '').trim()) return setErr('Ingrese el nombre de la prenda.');
     setSaving(true); setErr('');
@@ -516,7 +516,7 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
         vida_util_meses: data.vida_util_meses === '' || data.vida_util_meses == null ? null : Number(data.vida_util_meses),
         descripcion: data.descripcion || null,
       });
-      onClose();
+      closeModal();
     } catch (ex) {
       setErr(ex.message);
     } finally {
@@ -526,7 +526,8 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
 
   return (
     <Modal title={initial?.id ? 'Editar Prenda' : 'Nueva Prenda · Catálogo'} onClose={onClose}>
-      <form onSubmit={submit}>
+      {(closeModal) => (
+      <form onSubmit={(e) => submit(e, closeModal)}>
         {err && <div className="error">{err}</div>}
         <div className="form-grid">
           <div>
@@ -590,6 +591,7 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
           <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
         </div>
       </form>
+      )}
     </Modal>
   );
 }
@@ -693,7 +695,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
 
   const clearSelection = () => setSelectedIds(new Set());
 
-  const submit = async (e) => {
+  const submit = async (e, closeModal) => {
     e.preventDefault();
     if (!prendaId) return setErr('Seleccione la prenda a entregar.');
     if (!selectedIds.size) return setErr('Marque al menos una persona para asignar la prenda.');
@@ -733,7 +735,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
       });
       toast.success(`Prenda entregada unitariamente en ${r.creados} ficha${r.creados === 1 ? '' : 's'} de personal`);
       onDone?.(r);
-      onClose();
+      closeModal();
     } catch (ex) {
       setErr(ex.message);
     } finally {
@@ -745,7 +747,8 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
 
   return (
     <Modal title="Entregar Prenda a Personal (Unitaria por Ficha)" large onClose={onClose}>
-      <form onSubmit={submit}>
+      {(closeModal) => (
+      <form onSubmit={(e) => submit(e, closeModal)}>
         {err && <div className="error">{err}</div>}
         <div className="info-banner" style={{ fontSize: '0.8rem', marginBottom: 10 }}>
           Se creará <b>un registro individual (unitario)</b> en la ficha de vestimenta de cada persona seleccionada. Puedes definir una talla general o ajustarla por persona.
@@ -933,6 +936,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
           </button>
         </div>
       </form>
+      )}
     </Modal>
   );
 }

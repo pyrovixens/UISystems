@@ -22,11 +22,33 @@ const wrap = (fn) => async (req, res) => {
     const isConflict = e.code === '23505' || e.code === '23503'
       || String(e.message).includes('UNIQUE')
       || String(e.message).includes('FOREIGN KEY');
-    const status = e.status || (isConflict ? 409 : 500);
-    res.status(status).json({ error: status === 409 ? 'Conflicto: registro duplicado o en uso por otros datos' : e.message });
+    const isBadInput = e.code === '22P02';
+    const status = e.status || (isConflict ? 409 : isBadInput ? 400 : 500);
+    const message = status === 409
+      ? 'Conflicto: registro duplicado o en uso por otros datos'
+      : (isBadInput && !e.status ? 'Identificador o dato numérico inválido' : e.message);
+    res.status(status).json({ error: message });
   }
 };
 const fail = (status, message) => Object.assign(new Error(message), { status });
+const validateIntField = (data, field, label, { min = 0 } = {}) => {
+  if (!(field in data) || data[field] == null) return;
+  const num = Number(data[field]);
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < min) {
+    throw fail(400, `${label} debe ser un número entero mayor o igual a ${min}`);
+  }
+  data[field] = num;
+};
+const validateResourceData = (name, data) => {
+  if (name === 'inventario') {
+    validateIntField(data, 'cantidad_esperada', 'Cantidad esperada', { min: 0 });
+    validateIntField(data, 'cantidad_actual', 'Cantidad actual', { min: 0 });
+  } else if (name === 'vestimenta') {
+    validateIntField(data, 'cantidad', 'Cantidad', { min: 1 });
+  } else if (name === 'prendas') {
+    validateIntField(data, 'vida_util_meses', 'Vida útil (meses)', { min: 1 });
+  }
+};
 const FALLAS_SQL = `SELECT f.*, u.nombre AS unidad, u.estado AS estado_unidad, us.nombre AS reportado, i.nombre AS implemento,
   CASE WHEN EXISTS(SELECT 1 FROM revisiones rv WHERE rv.referencia_modulo = 'fallas' AND rv.referencia_id = f.id AND rv.estado = 'en_revision') THEN 1 ELSE 0 END AS en_revision_supervisor
   FROM fallas f JOIN unidades u ON u.id = f.unidad_id LEFT JOIN usuarios us ON us.id = f.reportado_por
@@ -215,6 +237,11 @@ export function createApp() {
   const loginRateLimit = (req, res, next) => {
     const ip = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();
+    if (loginHits.size > 100) {
+      for (const [k, v] of loginHits) {
+        if (now > v.resetAt) loginHits.delete(k);
+      }
+    }
     const rec = loginHits.get(ip);
     if (!rec || now > rec.resetAt) {
       loginHits.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
@@ -415,12 +442,24 @@ export function createApp() {
     if (!byPerson.size) throw fail(400, 'Seleccione al menos una persona para asignar la prenda');
 
     const defTalla = req.body.talla != null && String(req.body.talla).trim() !== '' ? String(req.body.talla).trim() : null;
-    const defCantidad = Math.max(1, Number(req.body.cantidad) || 1);
+    let defCantidad = 1;
+    if (req.body.cantidad != null && req.body.cantidad !== '') {
+      defCantidad = Number(req.body.cantidad);
+      if (!Number.isFinite(defCantidad) || !Number.isInteger(defCantidad) || defCantidad < 1) {
+        throw fail(400, 'Cantidad debe ser un número entero mayor o igual a 1');
+      }
+    }
     const defEntrega = req.body.fecha_entrega ? String(req.body.fecha_entrega).trim() : todayDate(0);
     const defVenc = req.body.fecha_vencimiento ? String(req.body.fecha_vencimiento).trim() : null;
     const defEstado = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].includes(req.body.estado) ? req.body.estado : 'bueno';
 
-    for (const pid of byPerson.keys()) {
+    for (const [pid, item] of byPerson.entries()) {
+      if (item.cantidad != null && item.cantidad !== '') {
+        const c = Number(item.cantidad);
+        if (!Number.isFinite(c) || !Number.isInteger(c) || c < 1) {
+          throw fail(400, 'Todas las cantidades individuales deben ser números enteros mayores o iguales a 1');
+        }
+      }
       const p = await db.get('SELECT id, cuartel_id FROM personal WHERE id = ?', pid);
       if (!p) throw fail(404, `Personal N° ${pid} no encontrado`);
       await assertPersonalInScope(req.user, pid);
@@ -481,6 +520,7 @@ export function createApp() {
     }));
     api.post(`/${name}`, can(name, 'escribir'), wrap(async (req, res) => {
       const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      validateResourceData(name, data);
       if (name === 'dotaciones') {
         if (!puedeVerEstadoDotacion(req.user)) delete data.estado_faena;
         else if (data.estado_faena && !ESTADOS_FAENA_VALIDOS.includes(data.estado_faena)) {
@@ -541,6 +581,7 @@ export function createApp() {
     api.put(`/${name}/:id`, can(name, 'modificar'), wrap(async (req, res) => {
       if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);
       const data = pick(normalizeExtrasBody(req.body), cfg.fields);
+      validateResourceData(name, data);
       if (name === 'dotaciones') {
         if (!puedeVerEstadoDotacion(req.user)) delete data.estado_faena;
         else if (data.estado_faena && !ESTADOS_FAENA_VALIDOS.includes(data.estado_faena)) {
@@ -820,6 +861,7 @@ export function createApp() {
     const { ambito } = req.params;
     if (!AMBITOS_VALIDOS.includes(ambito)) throw fail(404, 'Ámbito no válido');
     if (!req.user?.permisos?.[ambito]?.modificar) throw fail(403, `Sin permiso para modificar en ${ambito}`);
+    if (ambito === 'implementos') assertGlobalAccess(req.user);
     const list = Array.isArray(req.body?.campos) ? req.body.campos : null;
     if (!list) throw fail(400, 'Se requiere el arreglo campos');
     const existentes = await db.all('SELECT * FROM inventario_campos WHERE ambito = ?', ambito);
@@ -880,6 +922,7 @@ export function createApp() {
     const { ambito } = req.params;
     if (!AMBITOS_VALIDOS.includes(ambito)) throw fail(404, 'Ámbito no válido');
     if (!req.user?.permisos?.[ambito]?.modificar) throw fail(403, `Sin permiso para modificar en ${ambito}`);
+    if (ambito === 'implementos') assertGlobalAccess(req.user);
     await tx(async () => {
       const defaults = DEFAULT_CAMPOS[ambito] || [];
       for (let idx = 0; idx < defaults.length; idx++) {
@@ -1042,27 +1085,55 @@ export function createApp() {
     const u = await db.get('SELECT * FROM usuarios WHERE id = ?', req.params.id);
     if (!u) throw fail(404, 'No encontrado');
     const b = req.body;
+    const nextUsername = b.username !== undefined ? String(b.username).trim() : u.username;
+    if (!nextUsername) throw fail(400, 'El nombre de usuario no puede quedar vacío');
+    const nextRolId = b.rol_id !== undefined ? (b.rol_id || null) : u.rol_id;
     const personalId = b.personal_id === undefined ? u.personal_id : (b.personal_id || null);
     const cuartelId = b.cuartel_id === undefined ? u.cuartel_id : (b.cuartel_id || null);
     const activo = (b.activo ?? u.activo) ? 1 : 0;
-    await db.run(
-      'UPDATE usuarios SET username=?, nombre=?, rol_id=?, personal_id=?, cuartel_id=?, activo=?, intentos_fallidos=0, bloqueado_hasta=NULL WHERE id=?',
-      b.username ?? u.username, b.nombre ?? u.nombre, b.rol_id ?? u.rol_id, personalId, cuartelId, activo, u.id,
-    );
-    if (!activo) await revokeUserSessions(u.id);
+    if (u.id === req.user.id && !activo) {
+      throw fail(400, 'No puedes desactivar tu propio usuario');
+    }
     if (b.password) {
       const pwErr = validatePasswordStrength(b.password);
       if (pwErr) throw fail(400, pwErr);
+    }
+    const curRol = u.rol_id ? await db.get('SELECT sistema FROM roles WHERE id = ?', u.rol_id) : null;
+    const nextRol = nextRolId ? await db.get('SELECT sistema FROM roles WHERE id = ?', nextRolId) : null;
+    if (u.activo && curRol?.sistema && (!activo || !nextRol?.sistema)) {
+      const otherAdmins = Number((await db.get(
+        'SELECT COUNT(*) AS n FROM usuarios u JOIN roles r ON r.id = u.rol_id WHERE r.sistema = 1 AND u.activo = 1 AND u.id != ?',
+        u.id,
+      ))?.n || 0);
+      if (otherAdmins === 0) {
+        throw fail(400, 'Debe quedar al menos un usuario administrador activo en el sistema');
+      }
+    }
+    await db.run(
+      'UPDATE usuarios SET username=?, nombre=?, rol_id=?, personal_id=?, cuartel_id=?, activo=?, intentos_fallidos=0, bloqueado_hasta=NULL WHERE id=?',
+      nextUsername, b.nombre ?? u.nombre, nextRolId, personalId, cuartelId, activo, u.id,
+    );
+    if (!activo) await revokeUserSessions(u.id);
+    if (b.password) {
       await db.run('UPDATE usuarios SET password_hash=? WHERE id=?', bcrypt.hashSync(b.password, 10), u.id);
       await revokeUserSessions(u.id, u.id === req.user.id ? req.sessionJti : null);
     }
-    await audit(req.user, 'modificar', 'usuarios', u.id, { ...b, password: b.password ? '***' : undefined });
+    await audit(req.user, 'modificar', 'usuarios', u.id, { ...b, username: nextUsername, password: b.password ? '***' : undefined });
     res.json({ ok: true });
   }));
   api.delete('/usuarios/:id', can('usuarios', 'borrar'), wrap(async (req, res) => {
     if (Number(req.params.id) === req.user.id) throw fail(400, 'No puedes eliminar tu propio usuario');
-    await db.run('DELETE FROM usuarios WHERE id = ?', req.params.id);
-    await audit(req.user, 'borrar', 'usuarios', Number(req.params.id));
+    const target = await db.get('SELECT u.id, u.activo, r.sistema AS rol_sistema FROM usuarios u LEFT JOIN roles r ON r.id = u.rol_id WHERE u.id = ?', req.params.id);
+    if (!target) throw fail(404, 'No encontrado');
+    if (target.activo && target.rol_sistema) {
+      const otherAdmins = Number((await db.get(
+        'SELECT COUNT(*) AS n FROM usuarios u JOIN roles r ON r.id = u.rol_id WHERE r.sistema = 1 AND u.activo = 1 AND u.id != ?',
+        target.id,
+      ))?.n || 0);
+      if (otherAdmins === 0) throw fail(400, 'Debe quedar al menos un usuario administrador activo en el sistema');
+    }
+    await db.run('DELETE FROM usuarios WHERE id = ?', target.id);
+    await audit(req.user, 'borrar', 'usuarios', Number(target.id));
     res.json({ ok: true });
   }));
 
@@ -1108,7 +1179,13 @@ export function createApp() {
         const inv = await db.get(`SELECT inv.*, i.nombre, i.categoria FROM inventario inv JOIN implementos i ON i.id = inv.implemento_id
           WHERE inv.id = ? AND inv.unidad_id = ?`, d.inventario_id, unidad_id);
         if (!inv) continue;
-        const contada = d.cantidad_contada == null || d.cantidad_contada === '' ? inv.cantidad_actual : Number(d.cantidad_contada);
+        let contada = inv.cantidad_actual;
+        if (d.cantidad_contada != null && d.cantidad_contada !== '') {
+          contada = Number(d.cantidad_contada);
+          if (!Number.isFinite(contada) || !Number.isInteger(contada) || contada < 0) {
+            throw fail(400, `Cantidad contada inválida para "${inv.nombre}" (debe ser un entero mayor o igual a 0)`);
+          }
+        }
         let estado = d.estado || 'ok';
         if (estado === 'ok' && contada < inv.cantidad_esperada) estado = 'faltante';
         if (estado !== 'ok') conObs = true;
@@ -1391,48 +1468,57 @@ export function createApp() {
   // ---------- Dashboard / alertas ----------
   api.get('/dashboard', wrap(async (req, res) => {
     const n = async (sql, ...p) => Number((await db.get(sql, ...p))?.n || 0);
+    const canRead = (m) => !!req.user?.permisos?.[m]?.leer;
     const cid = scopeCuartel(req.user);
     const alertas = [];
     const hoy = todayDate(0);
     const limite30 = todayDate(30);
-    const fallas = cid
-      ? await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada' AND u.cuartel_id = ?
-          ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`, cid)
-      : await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada'
-          ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`);
-    for (const f of fallas) alertas.push({ tipo: 'falla', nivel: f.severidad, titulo: `${f.unidad}: ${f.titulo}`, detalle: f.medida_sugerida, ref: f.id, unidad_id: f.unidad_id });
-    const vencInv = cid
-      ? await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
-          JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
-          WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? AND u.cuartel_id = ? ORDER BY inv.fecha_vencimiento`, limite30, cid)
-      : await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
-          JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
-          WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? ORDER BY inv.fecha_vencimiento`, limite30);
-    for (const v of vencInv) {
-      const vencido = v.fecha_vencimiento < hoy;
-      alertas.push({ tipo: 'vencimiento', nivel: vencido ? 'alta' : 'media', titulo: `${v.unidad}: ${v.implemento} ${vencido ? 'VENCIDO' : 'vence'} ${v.fecha_vencimiento}`,
-        detalle: 'Programar reemplazo o recertificación del implemento.', ref: v.id, unidad_id: v.unidad_id });
+    if (canRead('fallas')) {
+      const fallas = cid
+        ? await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada' AND u.cuartel_id = ?
+            ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`, cid)
+        : await db.all(`${FALLAS_SQL} WHERE f.estado != 'cerrada'
+            ORDER BY CASE f.severidad WHEN 'critica' THEN 0 WHEN 'alta' THEN 1 WHEN 'media' THEN 2 ELSE 3 END LIMIT 50`);
+      for (const f of fallas) alertas.push({ tipo: 'falla', nivel: f.severidad, titulo: `${f.unidad}: ${f.titulo}`, detalle: f.medida_sugerida, ref: f.id, unidad_id: f.unidad_id });
     }
-    const vencVest = cid
-      ? await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
-          JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
-          WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? AND p.cuartel_id = ? ORDER BY v.fecha_vencimiento`, limite30, cid)
-      : await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
-          JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
-          WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? ORDER BY v.fecha_vencimiento`, limite30);
-    for (const v of vencVest) {
-      const vencido = v.fecha_vencimiento < hoy;
-      alertas.push({ tipo: 'vestimenta', nivel: vencido ? 'alta' : 'media', titulo: `${v.persona}: ${v.prenda} ${vencido ? 'VENCIDA' : 'vence'} ${v.fecha_vencimiento}`,
-        detalle: 'Gestionar reposición de la prenda con bodega.', ref: v.id, personal_id: v.personal_id });
+    if (canRead('inventario')) {
+      const vencInv = cid
+        ? await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
+            JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
+            WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? AND u.cuartel_id = ? ORDER BY inv.fecha_vencimiento`, limite30, cid)
+        : await db.all(`SELECT inv.id, inv.unidad_id, inv.fecha_vencimiento, u.nombre AS unidad, i.nombre AS implemento FROM inventario inv
+            JOIN unidades u ON u.id = inv.unidad_id JOIN implementos i ON i.id = inv.implemento_id
+            WHERE inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ? ORDER BY inv.fecha_vencimiento`, limite30);
+      for (const v of vencInv) {
+        const vencido = v.fecha_vencimiento < hoy;
+        alertas.push({ tipo: 'vencimiento', nivel: vencido ? 'alta' : 'media', titulo: `${v.unidad}: ${v.implemento} ${vencido ? 'VENCIDO' : 'vence'} ${v.fecha_vencimiento}`,
+          detalle: 'Programar reemplazo o recertificación del implemento.', ref: v.id, unidad_id: v.unidad_id });
+      }
     }
-    const descRows = cid
-      ? await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
-          WHERE inv.cantidad_actual != inv.cantidad_esperada AND u.cuartel_id = ? GROUP BY u.id, u.nombre`, cid)
-      : await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
-          WHERE inv.cantidad_actual != inv.cantidad_esperada GROUP BY u.id, u.nombre`);
-    for (const d of descRows) {
-      alertas.push({ tipo: 'cuadratura', nivel: 'media', titulo: `${d.unidad}: ${d.n} ítem(s) descuadrados`,
-        detalle: 'Realizar cuadratura de inventario y regularizar diferencias.', unidad_id: d.unidad_id });
+    if (canRead('vestimenta')) {
+      const vencVest = cid
+        ? await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
+            JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
+            WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? AND p.cuartel_id = ? ORDER BY v.fecha_vencimiento`, limite30, cid)
+        : await db.all(`SELECT v.id, v.personal_id, v.fecha_vencimiento, (p.nombre||' '||COALESCE(p.apellido,'')) AS persona, pr.nombre AS prenda FROM vestimenta v
+            JOIN personal p ON p.id = v.personal_id JOIN prendas pr ON pr.id = v.prenda_id
+            WHERE v.fecha_vencimiento IS NOT NULL AND v.fecha_vencimiento <= ? ORDER BY v.fecha_vencimiento`, limite30);
+      for (const v of vencVest) {
+        const vencido = v.fecha_vencimiento < hoy;
+        alertas.push({ tipo: 'vestimenta', nivel: vencido ? 'alta' : 'media', titulo: `${v.persona}: ${v.prenda} ${vencido ? 'VENCIDA' : 'vence'} ${v.fecha_vencimiento}`,
+          detalle: 'Gestionar reposición de la prenda con bodega.', ref: v.id, personal_id: v.personal_id });
+      }
+    }
+    if (canRead('inventario')) {
+      const descRows = cid
+        ? await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
+            WHERE inv.cantidad_actual != inv.cantidad_esperada AND u.cuartel_id = ? GROUP BY u.id, u.nombre`, cid)
+        : await db.all(`SELECT u.id AS unidad_id, u.nombre AS unidad, CAST(COUNT(*) AS INTEGER) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id
+            WHERE inv.cantidad_actual != inv.cantidad_esperada GROUP BY u.id, u.nombre`);
+      for (const d of descRows) {
+        alertas.push({ tipo: 'cuadratura', nivel: 'media', titulo: `${d.unidad}: ${d.n} ítem(s) descuadrados`,
+          detalle: 'Realizar cuadratura de inventario y regularizar diferencias.', unidad_id: d.unidad_id });
+      }
     }
     const isSup = esSupervisor(req.user);
     if (isSup) {
@@ -1458,30 +1544,37 @@ export function createApp() {
         });
       }
     }
+    const canUnidades = canRead('unidades');
     res.json({
       totales: {
-        cuarteles: cid ? 1 : await n('SELECT COUNT(*) AS n FROM cuarteles'),
-        unidades: cid ? await n('SELECT COUNT(*) AS n FROM unidades WHERE cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM unidades'),
-        operativas: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa'"),
-        con_observaciones: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones'"),
-        fuera_de_servicio: cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio'"),
-        personal: cid ? await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1 AND cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1'),
-        items: cid
-          ? await n('SELECT COALESCE(SUM(inv.cantidad_actual),0) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id WHERE u.cuartel_id = ?', cid)
-          : await n('SELECT COALESCE(SUM(cantidad_actual),0) AS n FROM inventario'),
-        fallas_abiertas: cid
-          ? await n("SELECT COUNT(*) AS n FROM fallas f JOIN unidades u ON u.id = f.unidad_id WHERE f.estado != 'cerrada' AND u.cuartel_id = ?", cid)
-          : await n("SELECT COUNT(*) AS n FROM fallas WHERE estado != 'cerrada'"),
+        cuarteles: canRead('cuarteles') ? (cid ? 1 : await n('SELECT COUNT(*) AS n FROM cuarteles')) : null,
+        unidades: canUnidades ? (cid ? await n('SELECT COUNT(*) AS n FROM unidades WHERE cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM unidades')) : null,
+        operativas: canUnidades ? (cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'operativa'")) : null,
+        con_observaciones: canUnidades ? (cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'con_observaciones'")) : null,
+        fuera_de_servicio: canUnidades ? (cid ? await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio' AND cuartel_id = ?", cid) : await n("SELECT COUNT(*) AS n FROM unidades WHERE estado = 'fuera_de_servicio'")) : null,
+        personal: canRead('personal') ? (cid ? await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1 AND cuartel_id = ?', cid) : await n('SELECT COUNT(*) AS n FROM personal WHERE activo = 1')) : null,
+        items: canRead('inventario')
+          ? (cid
+            ? await n('SELECT COALESCE(SUM(inv.cantidad_actual),0) AS n FROM inventario inv JOIN unidades u ON u.id = inv.unidad_id WHERE u.cuartel_id = ?', cid)
+            : await n('SELECT COALESCE(SUM(cantidad_actual),0) AS n FROM inventario'))
+          : null,
+        fallas_abiertas: canRead('fallas')
+          ? (cid
+            ? await n("SELECT COUNT(*) AS n FROM fallas f JOIN unidades u ON u.id = f.unidad_id WHERE f.estado != 'cerrada' AND u.cuartel_id = ?", cid)
+            : await n("SELECT COUNT(*) AS n FROM fallas WHERE estado != 'cerrada'"))
+          : null,
         revisiones_pendientes: isSup
           ? await n("SELECT COUNT(*) AS n FROM revisiones WHERE estado IN ('pendiente','en_revision')")
           : await n("SELECT COUNT(*) AS n FROM revisiones WHERE reportado_por = ? AND estado = 'en_revision'", req.user.id),
       },
       alertas,
-      ultimos_chequeos: cid
-        ? await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
-            JOIN unidades u ON u.id = c.unidad_id WHERE u.cuartel_id = ? ORDER BY c.fecha DESC LIMIT 8`, cid)
-        : await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
-            JOIN unidades u ON u.id = c.unidad_id ORDER BY c.fecha DESC LIMIT 8`),
+      ultimos_chequeos: canRead('chequeos')
+        ? (cid
+          ? await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
+              JOIN unidades u ON u.id = c.unidad_id WHERE u.cuartel_id = ? ORDER BY c.fecha DESC LIMIT 8`, cid)
+          : await db.all(`SELECT c.id, c.unidad_id, c.fecha, c.tipo, c.resultado, u.nombre AS unidad FROM chequeos c
+              JOIN unidades u ON u.id = c.unidad_id ORDER BY c.fecha DESC LIMIT 8`))
+        : [],
     });
   }));
 

@@ -27,7 +27,7 @@ export function Dashboard() {
     ...(can('revisiones', 'modificar')
       ? [['Por revisar', t.revisiones_pendientes, t.revisiones_pendientes ? 'var(--danger)' : 'var(--verde)', '/revisiones']]
       : (t.revisiones_pendientes > 0 ? [['En revisión', t.revisiones_pendientes, 'var(--info)', '/revisiones']] : [])),
-  ];
+  ].filter(([, n]) => n != null);
 
   const alertTarget = (a) => {
     if (a.tipo === 'revision' && can('revisiones', 'modificar')) {
