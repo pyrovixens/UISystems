@@ -54,9 +54,11 @@ export const isGlobalRoleName = (nombre) => /\b(adc|supervisor|admin|administrad
 export async function publicUser(u) {
   const acceso_global = !!(u.rol_sistema || u.rol_acceso_global);
   const cuartel_id = u.cuartel_id ? Number(u.cuartel_id) : null;
+  const personal_id = u.personal_id ? Number(u.personal_id) : null;
   const cuartel_restringido = !acceso_global && cuartel_id ? cuartel_id : null;
   return {
     id: u.id, username: u.username, nombre: u.nombre, rol: u.rol, rol_id: u.rol_id,
+    personal_id,
     cuartel_id,
     cuartel: u.cuartel_nombre || null,
     acceso_global,

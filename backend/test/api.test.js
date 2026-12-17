@@ -690,4 +690,104 @@ test('flujo completo', async (t) => {
     assert.equal(resPdf.status, 200, p);
     assert.equal(Buffer.from(resPdf.data).subarray(0, 4).toString(), '%PDF', p);
   }
+
+  // ---------- Fichas de Entrega EPP con Firma Digital y aislamiento por usuario ----------
+  // Crear dos usuarios normales vinculados a persA y persB
+  await call('/usuarios', {
+    method: 'POST', token: freshToken,
+    body: { username: 'pers_a_usr', password: 'User1234', nombre: 'Usuario Pers A', rol_id: rBrig.id, personal_id: persA.id },
+  });
+  await call('/usuarios', {
+    method: 'POST', token: freshToken,
+    body: { username: 'pers_b_usr', password: 'User1234', nombre: 'Usuario Pers B', rol_id: rBrig.id, personal_id: persB.id },
+  });
+  const loginA = (await call('/auth/login', { method: 'POST', body: { username: 'pers_a_usr', password: 'User1234' } })).data;
+  const loginB = (await call('/auth/login', { method: 'POST', body: { username: 'pers_b_usr', password: 'User1234' } })).data;
+  assert.equal(loginA.user.personal_id, persA.id);
+  assert.equal(loginB.user.personal_id, persB.id);
+
+  // Usuarios normales y Líder de Postura NO pueden emitir nuevas fichas de entrega (403)
+  assert.equal((await call('/entregas-epp', {
+    method: 'POST', token: loginA.token,
+    body: { personal_ids: [persA.id], items: [{ prenda_id: prCasco.id, modelo: 'Gallet F1XF', cantidad: 1 }] },
+  })).status, 403);
+  assert.equal((await call('/entregas-epp', {
+    method: 'POST', token: lidT,
+    body: { personal_ids: [persA.id], items: [{ prenda_id: prCasco.id, modelo: 'Gallet F1XF', cantidad: 1 }] },
+  })).status, 403);
+
+  // Supervisor emite ficha multi-ítem (1 EPP con modelo + 1 ropa con talla) para persA y persB
+  const prChaq = prendasAll.find((p) => p.nombre === 'Chaqueta Estructural');
+  assert.ok(prChaq);
+  const emitRes = await call('/entregas-epp', {
+    method: 'POST', token: st,
+    body: {
+      personal_ids: [persA.id, persB.id],
+      observaciones: 'Dotación anual de brigada',
+      items: [
+        { prenda_id: prCasco.id, modelo: 'Gallet F1XF', cantidad: 1, estado: 'nuevo' },
+        { prenda_id: prChaq.id, talla: 'L', cantidad: 1, estado: 'nuevo' },
+      ],
+    },
+  });
+  assert.equal(emitRes.status, 201);
+  assert.equal(emitRes.data.creadas, 2);
+  const fichaEntA = emitRes.data.fichas.find((f) => f.personal_id === persA.id);
+  const fichaEntB = emitRes.data.fichas.find((f) => f.personal_id === persB.id);
+  assert.ok(fichaEntA && fichaEntB);
+
+  // persA solo ve SUS propias fichas (incluso intentando filtrar por personal_id de persB)
+  const listA = (await call(`/entregas-epp?personal_id=${persB.id}`, { token: loginA.token })).data;
+  assert.ok(listA.length >= 1 && listA.every((f) => f.personal_id === persA.id));
+  assert.ok(!listA.some((f) => f.id === fichaEntB.id));
+
+  // persA NO puede ver, firmar ni descargar PDF de la ficha de persB (403)
+  const fakePng = 'data:image/png;base64,' + Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf000000050001a5f645400000000049454e44ae426082',
+    'hex',
+  ).toString('base64');
+  assert.equal((await call(`/entregas-epp/${fichaEntB.id}`, { token: loginA.token })).status, 403);
+  assert.equal((await call(`/entregas-epp/${fichaEntB.id}/pdf`, { token: loginA.token })).status, 403);
+  assert.equal((await call(`/entregas-epp/${fichaEntB.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: { firma_nombre: 'Intruso', firma_rut: '11.111.111-1', firma_imagen: fakePng },
+  })).status, 403);
+
+  // persA SÍ puede ver su propia ficha, firmarla con nombre + RUT + firma y descargar su PDF firmado
+  const detA = (await call(`/entregas-epp/${fichaEntA.id}`, { token: loginA.token })).data;
+  assert.equal(detA.estado, 'pendiente_firma');
+  assert.equal(detA.puede_firmar, true);
+  assert.equal(detA.items.length, 2);
+
+  // Rechaza firma sin datos completos
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: { firma_nombre: 'Juan', firma_rut: '11.111.111-1', firma_imagen: '' },
+  })).status, 400);
+
+  const signA = await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: { firma_nombre: 'Juan Pérez', firma_rut: '11.111.111-1', firma_imagen: fakePng },
+  });
+  assert.equal(signA.status, 200);
+  assert.equal(signA.data.estado, 'firmada');
+  assert.equal(signA.data.firma_nombre, 'Juan Pérez');
+  assert.equal(signA.data.firma_rut, '11.111.111-1');
+
+  // No permite volver a firmar una ficha ya firmada (400)
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: { firma_nombre: 'Otro', firma_rut: '99.999.999-9', firma_imagen: fakePng },
+  })).status, 400);
+
+  // PDF firmado accesible por el propio usuario (aun sin permiso reportes) y por Supervisor/ADC/Admin
+  const pdfA = await call(`/entregas-epp/${fichaEntA.id}/pdf`, { token: loginA.token });
+  assert.equal(pdfA.status, 200);
+  assert.equal(Buffer.from(pdfA.data).subarray(0, 4).toString(), '%PDF');
+
+  // Supervisor, ADC y Admin ven el historial completo (tanto fichaEntA como fichaEntB)
+  for (const tk of [freshToken, st, adcLogin.token]) {
+    const hist = (await call('/entregas-epp', { token: tk })).data;
+    assert.ok(hist.some((f) => f.id === fichaEntA.id) && hist.some((f) => f.id === fichaEntB.id));
+  }
 });

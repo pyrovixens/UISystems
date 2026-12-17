@@ -1,0 +1,879 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, openApiPdf, notifyEntregasChanged, notifyRevisionesChanged } from '../api.js';
+import { useAuth } from '../auth.jsx';
+import { Badge, Modal, SearchInput, SearchSelect, useModalClose, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+import { Icon } from '../components/icons.jsx';
+import { isPrendaEpp } from './prendas.jsx';
+
+const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
+const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
+const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const formatPrendaOpt = (p) => [p.nombre, [p.marca, p.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+
+const todayIso = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+const addMonthsIso = (isoDate, months) => {
+  if (!isoDate || !months || Number(months) <= 0) return '';
+  const parts = String(isoDate).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return '';
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  d.setMonth(d.getMonth() + Number(months));
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+function ModalCancelBtn({ label = 'Cancelar' }) {
+  const close = useModalClose();
+  return <button type="button" className="btn" onClick={() => close?.()}>{label}</button>;
+}
+
+// ===================== Pad de Firma Digital (Canvas táctil + ratón) =====================
+export function SignaturePad({ onChange }) {
+  const canvasRef = useRef(null);
+  const drawingRef = useRef(false);
+  const lastPtRef = useRef(null);
+  const [hasStroke, setHasStroke] = useState(false);
+
+  const setupCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(280, Math.round(rect.width || 460));
+    const h = Math.max(130, Math.round(rect.height || 150));
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 2.2;
+  }, []);
+
+  useEffect(() => {
+    setupCanvas();
+  }, [setupCanvas]);
+
+  const getPoint = (e) => {
+    const rect = canvasRef.current.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const onPointerDown = (e) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture?.(e.pointerId);
+    const pt = getPoint(e);
+    drawingRef.current = true;
+    lastPtRef.current = pt;
+    const ctx = canvas.getContext('2d');
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.1, 0, Math.PI * 2);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    setHasStroke(true);
+  };
+
+  const onPointerMove = (e) => {
+    if (!drawingRef.current) return;
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const pt = getPoint(e);
+    const prev = lastPtRef.current || pt;
+    const ctx = canvas.getContext('2d');
+    ctx.beginPath();
+    ctx.moveTo(prev.x, prev.y);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    lastPtRef.current = pt;
+  };
+
+  const endStroke = (e) => {
+    if (!drawingRef.current) return;
+    e.preventDefault();
+    drawingRef.current = false;
+    lastPtRef.current = null;
+    if (canvasRef.current) {
+      onChange?.(canvasRef.current.toDataURL('image/png'));
+    }
+  };
+
+  const clear = () => {
+    setupCanvas();
+    setHasStroke(false);
+    onChange?.('');
+  };
+
+  return (
+    <div className="sig-pad-wrap">
+      <div className="sig-pad-head">
+        <span className="muted" style={{ fontSize: '0.78rem' }}>Dibuje su firma con mouse, panel táctil o dedo</span>
+        <button type="button" className="btn sm" onClick={clear} disabled={!hasStroke}>Limpiar Firma</button>
+      </div>
+      <div className="sig-canvas-box">
+        <canvas
+          ref={canvasRef}
+          className="sig-canvas"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endStroke}
+          onPointerCancel={endStroke}
+        />
+        {!hasStroke && <div className="sig-placeholder" aria-hidden="true">Firme aquí</div>}
+      </div>
+    </div>
+  );
+}
+
+// ===================== Modal Ver y Firmar Ficha de Entrega =====================
+export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
+  const { toast } = useUi();
+  const [ficha, setFicha] = useState(null);
+  const [err, setErr] = useState('');
+  const [signErr, setSignErr] = useState('');
+  const [firmaNombre, setFirmaNombre] = useState('');
+  const [firmaRut, setFirmaRut] = useState('');
+  const [firmaImg, setFirmaImg] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(() => {
+    api(`/entregas-epp/${entregaId}`)
+      .then((r) => {
+        setFicha(r);
+        setFirmaNombre((prev) => prev || r.persona || '');
+        setFirmaRut((prev) => prev || r.rut || '');
+        setErr('');
+      })
+      .catch((e) => setErr(e.message));
+  }, [entregaId]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const submitFirma = async (e) => {
+    e.preventDefault();
+    if (firmaNombre.trim().length < 3) return setSignErr('Ingrese su nombre completo.');
+    if (firmaRut.trim().length < 6) return setSignErr('Ingrese su RUT.');
+    if (!firmaImg) return setSignErr('Dibuje su firma en el recuadro antes de confirmar.');
+
+    setSaving(true); setSignErr('');
+    try {
+      const updated = await api(`/entregas-epp/${entregaId}/firmar`, {
+        method: 'POST',
+        body: { firma_nombre: firmaNombre.trim(), firma_rut: firmaRut.trim(), firma_imagen: firmaImg },
+      });
+      setFicha(updated);
+      toast.success(`Ficha de Entrega #${entregaId} firmada conforme`);
+      notifyEntregasChanged();
+      notifyRevisionesChanged();
+      onSigned?.(updated);
+    } catch (ex) {
+      setSignErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={ficha ? `Ficha de Entrega EPP N° ${ficha.id}` : `Ficha de Entrega EPP #${entregaId}`}
+      large
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          {ficha && (
+            <button type="button" className="btn" onClick={() => openApiPdf(`/entregas-epp/${ficha.id}/pdf`)}>
+              <Icon name="fileText" size={14} /> {ficha.estado === 'firmada' ? 'Descargar PDF Firmado' : 'Ver PDF'}
+            </button>
+          )}
+          <button type="button" className="btn primary" onClick={() => close()}>Cerrar</button>
+        </>
+      )}
+    >
+      {err && <div className="error">{err}</div>}
+      {!ficha && !err && <p className="muted">Cargando ficha…</p>}
+      {ficha && (
+        <>
+          <div className="meta-grid" style={{ marginBottom: 12 }}>
+            <div className="meta-item"><div className="k">Estado</div><div className="v"><Badge v={ficha.estado} /></div></div>
+            <div className="meta-item"><div className="k">Fecha de Entrega</div><div className="v">{ficha.fecha_entrega}</div></div>
+            <div className="meta-item"><div className="k">Personal Receptor</div><div className="v"><b>{ficha.persona}</b></div></div>
+            <div className="meta-item"><div className="k">RUT</div><div className="v">{ficha.rut || '-'}</div></div>
+            <div className="meta-item"><div className="k">Cuartel / Cargo</div><div className="v">{[ficha.cuartel, ficha.cargo].filter(Boolean).join(' · ') || '-'}</div></div>
+            <div className="meta-item"><div className="k">Entregado Por</div><div className="v">{ficha.entregado_nombre || '-'}{ficha.entregado_rol ? ` (${ficha.entregado_rol})` : ''}</div></div>
+          </div>
+
+          {ficha.observaciones && (
+            <div className="info-banner" style={{ marginBottom: 12, fontSize: '0.84rem' }}>
+              <b>Observaciones:</b> {ficha.observaciones}
+            </div>
+          )}
+
+          <div className="table-wrap" style={{ marginBottom: 14 }}>
+            <table className="responsive">
+              <thead>
+                <tr>
+                  <th>Prenda / EPP</th>
+                  <th>Línea</th>
+                  <th>Talla / Modelo</th>
+                  <th style={{ textAlign: 'right' }}>Cant.</th>
+                  <th>Vencimiento</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(ficha.items || []).map((it) => {
+                  const esEpp = isPrendaEpp(it.linea);
+                  return (
+                    <tr key={it.id}>
+                      <td data-label="Prenda">
+                        <b>{it.prenda}</b>
+                        {it.marca && <div className="muted" style={{ fontSize: '0.75rem' }}>{it.marca}</div>}
+                      </td>
+                      <td data-label="Línea">{it.linea ? <span className="badge">{it.linea}</span> : '-'}</td>
+                      <td data-label={esEpp ? 'Modelo' : 'Talla'}>
+                        {esEpp
+                          ? (it.modelo ? <span><span className="muted" style={{ fontSize: '0.73rem' }}>Mod. </span>{it.modelo}</span> : <span className="muted">-</span>)
+                          : (it.talla || <span className="muted">-</span>)}
+                      </td>
+                      <td data-label="Cant." style={{ textAlign: 'right' }}><b>{it.cantidad}</b></td>
+                      <td data-label="Vencimiento">{it.fecha_vencimiento || <span className="muted">No aplica</span>}</td>
+                      <td data-label="Estado"><Badge v={it.estado_item} /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {ficha.estado === 'firmada' ? (
+            <div className="sig-verified-box">
+              <div className="sig-verified-head">
+                <Icon name="checkCircle" size={17} />
+                <b>Recepción Firmada Conforme</b>
+              </div>
+              <div className="sig-verified-body">
+                {ficha.firma_imagen && (
+                  <div className="sig-preview-frame">
+                    <img src={ficha.firma_imagen} alt={`Firma de ${ficha.firma_nombre}`} />
+                  </div>
+                )}
+                <div className="sig-verified-meta">
+                  <div><span className="muted">Nombre:</span> <b>{ficha.firma_nombre}</b></div>
+                  <div><span className="muted">RUT:</span> <b>{ficha.firma_rut}</b></div>
+                  <div><span className="muted">Fecha y Hora:</span> {ficha.fecha_firma}</div>
+                </div>
+              </div>
+            </div>
+          ) : ficha.puede_firmar ? (
+            <form onSubmit={submitFirma} className="sig-form-box">
+              <h3 style={{ marginTop: 0, marginBottom: 6 }} className="heading-ico">
+                <Icon name="edit" size={16} /> Firma de Recepción Conforme
+              </h3>
+              <p className="muted" style={{ fontSize: '0.8rem', marginTop: 0, marginBottom: 10 }}>
+                Declaro haber recibido conforme los elementos detallados en esta ficha, comprometiéndome a su correcto uso y cuidado.
+              </p>
+              {signErr && <div className="error">{signErr}</div>}
+              <div className="form-grid" style={{ marginBottom: 10 }}>
+                <div>
+                  <label>Nombre Completo *</label>
+                  <input
+                    required
+                    value={firmaNombre}
+                    placeholder="Ej: Juan Pérez González"
+                    onChange={(e) => setFirmaNombre(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label>RUT *</label>
+                  <input
+                    required
+                    value={firmaRut}
+                    placeholder="Ej: 12.345.678-9"
+                    onChange={(e) => setFirmaRut(e.target.value)}
+                  />
+                </div>
+              </div>
+              <SignaturePad onChange={setFirmaImg} />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+                <button className="btn primary" disabled={saving}>
+                  {saving ? 'Registrando Firma…' : <><Icon name="check" size={14} /> Confirmar y Firmar Recepción</>}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="info-banner">Esta ficha se encuentra pendiente de firma por parte del personal receptor.</div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+// ===================== Modal Emitir Nueva Ficha de Entrega (Solo Admin / Supervisor / ADC) =====================
+function createEmptyItem(prendas = [], initialPrendaId = '', initialVariante = '', fechaEntrega = todayIso()) {
+  const pr = initialPrendaId ? prendas.find((p) => String(p.id) === String(initialPrendaId)) : null;
+  const esEpp = isPrendaEpp(pr?.tipo);
+  const hasVida = Boolean(pr?.vida_util_meses);
+  return {
+    key: Math.random().toString(36).slice(2),
+    prenda_id: initialPrendaId ? String(initialPrendaId) : '',
+    talla: !esEpp ? (initialVariante || '') : '',
+    modelo: esEpp ? (initialVariante || pr?.modelo || '') : '',
+    cantidad: '1',
+    fecha_vencimiento: hasVida ? addMonthsIso(fechaEntrega, pr.vida_util_meses) : '',
+    no_aplica: pr ? !hasVida : false,
+    estado: 'nuevo',
+  };
+}
+
+export function EmitirFichaEntregaModal({ initialPrendaId = '', initialVariante = '', onDone, onOpenSign, onClose }) {
+  const { toast } = useUi();
+  const [prendas, setPrendas] = useState([]);
+  const [personal, setPersonal] = useState([]);
+  const [cuarteles, setCuarteles] = useState([]);
+
+  const [fechaEntrega, setFechaEntrega] = useState(todayIso);
+  const [observaciones, setObservaciones] = useState('');
+  const [rows, setRows] = useState(() => [createEmptyItem([], initialPrendaId, initialVariante, todayIso())]);
+
+  const [qPers, setQPers] = useState('');
+  const [cuartelId, setCuartelId] = useState('');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+  const [emitidaUnica, setEmitidaUnica] = useState(null);
+
+  useEffect(() => {
+    api('/prendas').then((list) => {
+      setPrendas(list);
+      if (initialPrendaId) {
+        setRows([createEmptyItem(list, initialPrendaId, initialVariante, todayIso())]);
+      }
+    }).catch(() => {});
+    api('/personal').then(setPersonal).catch(() => {});
+    api('/cuarteles').then(setCuarteles).catch(() => {});
+  }, [initialPrendaId, initialVariante]);
+
+  const prendaOpts = useMemo(
+    () => prendas.map((p) => ({ value: String(p.id), label: `${formatPrendaOpt(p)}${p.tipo ? ` (${p.tipo})` : ''}` })),
+    [prendas],
+  );
+
+  const visiblePersonal = useMemo(() => {
+    const qn = normText(qPers);
+    return personal.filter((p) => {
+      if (!p.activo) return false;
+      if (cuartelId && String(p.cuartel_id || '') !== String(cuartelId)) return false;
+      if (qn && !normText(`${p.nombre || ''} ${p.apellido || ''} ${p.rut || ''} ${p.cargo || ''} ${p.cuartel || ''}`).includes(qn)) return false;
+      return true;
+    });
+  }, [personal, qPers, cuartelId]);
+
+  const togglePersona = (id) => {
+    const nid = Number(id);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nid)) next.delete(nid); else next.add(nid);
+      return next;
+    });
+  };
+
+  const updateRow = (key, patch) => {
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const onSelectRowPrenda = (key, val) => {
+    const pr = prendas.find((p) => String(p.id) === String(val)) || null;
+    const esEpp = isPrendaEpp(pr?.tipo);
+    const hasVida = Boolean(pr?.vida_util_meses);
+    updateRow(key, {
+      prenda_id: val,
+      talla: esEpp ? '' : '',
+      modelo: esEpp ? (pr?.modelo || '') : '',
+      no_aplica: pr ? !hasVida : false,
+      fecha_vencimiento: hasVida ? addMonthsIso(fechaEntrega, pr.vida_util_meses) : '',
+    });
+  };
+
+  const addRow = () => setRows((prev) => [...prev, createEmptyItem(prendas, '', '', fechaEntrega)]);
+  const removeRow = (key) => setRows((prev) => (prev.length > 1 ? prev.filter((r) => r.key !== key) : prev));
+
+  const submit = async (e, closeModal) => {
+    e.preventDefault();
+    if (!selectedIds.size) return setErr('Seleccione al menos una persona destinataria.');
+    const items = [];
+    for (const r of rows) {
+      if (!r.prenda_id) return setErr('Seleccione una prenda en todas las filas de entrega.');
+      const cant = r.cantidad === '' ? NaN : Number(r.cantidad);
+      if (!Number.isInteger(cant) || cant < 1) return setErr('Todas las cantidades deben ser enteros mayores o iguales a 1.');
+      const pr = prendas.find((p) => String(p.id) === String(r.prenda_id));
+      const esEpp = isPrendaEpp(pr?.tipo);
+      items.push({
+        prenda_id: Number(r.prenda_id),
+        talla: esEpp ? null : (String(r.talla || '').trim() || null),
+        modelo: esEpp ? (String(r.modelo || '').trim() || pr?.modelo || null) : null,
+        cantidad: cant,
+        fecha_vencimiento: r.no_aplica ? null : (r.fecha_vencimiento || null),
+        estado: r.estado || 'nuevo',
+      });
+    }
+
+    setSaving(true); setErr('');
+    try {
+      const res = await api('/entregas-epp', {
+        method: 'POST',
+        body: {
+          personal_ids: [...selectedIds],
+          fecha_entrega: fechaEntrega || todayIso(),
+          observaciones: observaciones.trim() || undefined,
+          items,
+        },
+      });
+      toast.success(
+        res.creadas === 1
+          ? `Ficha de Entrega #${res.fichas[0].id} emitida correctamente`
+          : `${res.creadas} Fichas de Entrega emitidas correctamente`,
+      );
+      notifyEntregasChanged();
+      onDone?.(res);
+      if (res.creadas === 1 && res.fichas?.[0]) {
+        setEmitidaUnica(res.fichas[0]);
+      } else {
+        closeModal();
+      }
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title="Emitir Ficha de Entrega EPP" large onClose={onClose}>
+      {(closeModal) => (
+        emitidaUnica ? (
+          <div>
+            <div className="sig-verified-box" style={{ marginBottom: 14 }}>
+              <div className="sig-verified-head">
+                <Icon name="checkCircle" size={18} />
+                <b>Ficha de Entrega N° {emitidaUnica.id} emitida para {emitidaUnica.persona}</b>
+              </div>
+              <p className="muted" style={{ margin: '6px 0 0', fontSize: '0.84rem' }}>
+                El stock en bodega y la ficha de vestimenta ya fueron actualizados. Puedes solicitar la firma presencial en este momento o dejarla pendiente para que el receptor la firme desde su cuenta.
+              </p>
+            </div>
+            <div className="foot">
+              <button type="button" className="btn" onClick={() => closeModal()}>Dejar Pendiente de Firma</button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => closeModal(() => { onClose?.(); onOpenSign?.(emitidaUnica.id); })}
+              >
+                <Icon name="edit" size={14} /> Firmar Ahora (Presencial)
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={(e) => submit(e, closeModal)}>
+            {err && <div className="error">{err}</div>}
+            <div className="info-banner" style={{ fontSize: '0.81rem', marginBottom: 10 }}>
+              Se emitirá <b>una Ficha de Entrega firmable por cada persona seleccionada</b>, descontando automáticamente del stock en bodega EPP y registrando en la ficha de vestimenta del personal.
+            </div>
+
+            <div className="epp-emit-sec-head">
+              <b>1. EPP / Prendas a Entregar ({rows.length})</b>
+              <button type="button" className="btn sm" onClick={addRow}>+ Agregar Otro Ítem</button>
+            </div>
+
+            <div className="epp-emit-items">
+              {rows.map((r, idx) => {
+                const pr = prendas.find((p) => String(p.id) === String(r.prenda_id)) || null;
+                const esEpp = isPrendaEpp(pr?.tipo);
+                return (
+                  <div key={r.key} className="epp-item-row">
+                    <div className="epp-item-col-main">
+                      <label>Prenda / EPP #{idx + 1} *</label>
+                      <SearchSelect
+                        options={prendaOpts}
+                        value={r.prenda_id}
+                        onChange={(v) => onSelectRowPrenda(r.key, v)}
+                        placeholder="Buscar prenda o EPP…"
+                        emptyLabel="— Seleccionar —"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label>{esEpp ? 'Modelo' : 'Talla'}</label>
+                      <input
+                        value={esEpp ? r.modelo : r.talla}
+                        placeholder={esEpp ? 'Ej: Gallet F1XF…' : 'Ej: L, 42…'}
+                        onChange={(e) => updateRow(r.key, esEpp ? { modelo: e.target.value } : { talla: e.target.value })}
+                      />
+                    </div>
+                    <div style={{ maxWidth: 84 }}>
+                      <label>Cant.</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        inputMode="numeric"
+                        value={r.cantidad}
+                        onChange={(e) => updateRow(r.key, { cantidad: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <div className="field-label-row">
+                        <label>Vence</label>
+                        <label className="field-na-chk">
+                          <input
+                            type="checkbox"
+                            checked={r.no_aplica}
+                            onChange={(e) => updateRow(r.key, {
+                              no_aplica: e.target.checked,
+                              fecha_vencimiento: e.target.checked ? '' : (pr?.vida_util_meses ? addMonthsIso(fechaEntrega, pr.vida_util_meses) : ''),
+                            })}
+                          />
+                          <span>N/A</span>
+                        </label>
+                      </div>
+                      {r.no_aplica ? (
+                        <input type="text" value="No aplica" disabled className="input-na" />
+                      ) : (
+                        <input
+                          type="date"
+                          value={r.fecha_vencimiento}
+                          onChange={(e) => updateRow(r.key, { fecha_vencimiento: e.target.value })}
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <label>Estado</label>
+                      <select value={r.estado} onChange={(e) => updateRow(r.key, { estado: e.target.value })}>
+                        {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
+                      </select>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                      {rows.length > 1 && (
+                        <button type="button" className="btn sm danger" title="Quitar fila" onClick={() => removeRow(r.key)}>×</button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="form-grid" style={{ marginTop: 10, marginBottom: 12 }}>
+              <div>
+                <label>Fecha de Entrega</label>
+                <input type="date" value={fechaEntrega} onChange={(e) => setFechaEntrega(e.target.value)} />
+              </div>
+              <div>
+                <label>Observaciones</label>
+                <input
+                  value={observaciones}
+                  placeholder="Ej: Recambio anual, reposición por desgaste…"
+                  onChange={(e) => setObservaciones(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="bulk-pers-box">
+              <div className="bulk-pers-head">
+                <div>
+                  <b>2. Personal Receptor</b>{' '}
+                  <span className="badge b-operativa">{selectedIds.size} seleccionado{selectedIds.size === 1 ? '' : 's'}</span>
+                </div>
+                {selectedIds.size > 0 && (
+                  <button type="button" className="btn sm" onClick={() => setSelectedIds(new Set())}>Limpiar</button>
+                )}
+              </div>
+              <div className="bulk-pers-filters">
+                <SearchInput placeholder="Buscar personal por nombre, RUT o cargo…" value={qPers} onChange={setQPers} />
+                {cuarteles.length > 1 && (
+                  <select value={cuartelId} onChange={(e) => setCuartelId(e.target.value)}>
+                    <option value="">Cuartel: todos</option>
+                    {cuarteles.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                  </select>
+                )}
+              </div>
+              <div className="bulk-pers-list" style={{ maxHeight: 190 }}>
+                {visiblePersonal.map((p) => {
+                  const checked = selectedIds.has(Number(p.id));
+                  return (
+                    <div key={p.id} className={`bulk-pers-row${checked ? ' selected' : ''}`}>
+                      <label className="bulk-pers-pick">
+                        <input type="checkbox" checked={checked} onChange={() => togglePersona(p.id)} />
+                        <div className="bulk-pers-info">
+                          <div className="bulk-pers-name">{nombrePersona(p)}</div>
+                          <div className="bulk-pers-meta">{[p.rut, p.rango, p.cargo, p.cuartel].filter(Boolean).join(' · ') || 'Sin detalles'}</div>
+                        </div>
+                      </label>
+                    </div>
+                  );
+                })}
+                {!visiblePersonal.length && <div className="chk-empty muted">No se encontró personal activo.</div>}
+              </div>
+            </div>
+
+            <div className="foot">
+              <span className="chk-foot-stat">
+                {selectedIds.size > 0
+                  ? `Se emitirá ${selectedIds.size} ficha${selectedIds.size === 1 ? '' : 's'} de entrega (${rows.length} ítem${rows.length === 1 ? '' : 's'} c/u)`
+                  : 'Seleccione al menos una persona'}
+              </span>
+              <ModalCancelBtn />
+              <button className="btn primary" disabled={saving || !selectedIds.size}>
+                {saving ? 'Emitiendo…' : <><Icon name="check" size={14} /> Emitir Ficha{selectedIds.size > 1 ? 's' : ''}</>}
+              </button>
+            </div>
+          </form>
+        )
+      )}
+    </Modal>
+  );
+}
+
+// ===================== Panel Historial de Fichas de Entrega (embebido en Inventario EPP) =====================
+export function HistorialEntregasEppPanel({ onChanged, onEmitir }) {
+  const { can } = useAuth();
+  const cuarteles = useOptions('cuarteles', (r) => r.nombre);
+  const [rows, setRows] = useState([]);
+  const [q, setQ] = useState('');
+  const [estado, setEstado] = useState('');
+  const [cuartelId, setCuartelId] = useState('');
+  const [openId, setOpenId] = useState(null);
+
+  const load = useCallback(() => {
+    const qs = new URLSearchParams(
+      Object.entries({ q, estado, cuartel_id: cuartelId }).filter(([, v]) => v),
+    ).toString();
+    api(`/entregas-epp${qs ? `?${qs}` : ''}`).then(setRows).catch(() => {});
+  }, [q, estado, cuartelId]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const onEvt = () => load();
+    window.addEventListener('postura:entregas-changed', onEvt);
+    return () => window.removeEventListener('postura:entregas-changed', onEvt);
+  }, [load]);
+
+  return (
+    <>
+      <div className="filters">
+        <SearchInput placeholder="Buscar folio, receptor, RUT o emisor…" value={q} onChange={setQ} />
+        <select value={estado} onChange={(e) => setEstado(e.target.value)}>
+          <option value="">Estado: todos</option>
+          <option value="pendiente_firma">Pendiente de Firma</option>
+          <option value="firmada">Firmada</option>
+        </select>
+        {cuarteles.length > 1 && (
+          <select value={cuartelId} onChange={(e) => setCuartelId(e.target.value)}>
+            <option value="">Cuartel: todos</option>
+            {cuarteles.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          </select>
+        )}
+        {(q || estado || cuartelId) && (
+          <button type="button" className="btn sm" onClick={() => { setQ(''); setEstado(''); setCuartelId(''); }}>× Limpiar</button>
+        )}
+        {can('inventario_epp', 'escribir') && onEmitir && (
+          <div className="actions" style={{ marginLeft: 'auto' }}>
+            <button type="button" className="btn primary" onClick={onEmitir}>+ Emitir Ficha de Entrega</button>
+          </div>
+        )}
+      </div>
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              <th>Folio</th>
+              <th>Fecha</th>
+              <th>Personal Receptor</th>
+              <th>Cuartel</th>
+              <th>EPP / Prendas</th>
+              <th>Entregado Por</th>
+              <th>Estado</th>
+              <th>Firma</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td data-label="Folio"><b>#{r.id}</b></td>
+                <td data-label="Fecha" style={{ whiteSpace: 'nowrap' }}>{r.fecha_entrega}</td>
+                <td data-label="Receptor">
+                  <b>{r.persona}</b>
+                  {r.rut && <div className="muted" style={{ fontSize: '0.75rem' }}>{r.rut}</div>}
+                </td>
+                <td data-label="Cuartel">{r.cuartel || '-'}</td>
+                <td data-label="EPP / Prendas">
+                  <div>{r.resumen_items || `${r.items_count} ítem(s)`}</div>
+                  <div className="muted" style={{ fontSize: '0.74rem' }}>{r.unidades_count} unidad(es)</div>
+                </td>
+                <td data-label="Entregado Por">
+                  {r.entregado_nombre || '-'}
+                  {r.entregado_rol && <div className="muted" style={{ fontSize: '0.74rem' }}>{r.entregado_rol}</div>}
+                </td>
+                <td data-label="Estado"><Badge v={r.estado} /></td>
+                <td data-label="Firma">
+                  {r.estado === 'firmada' ? (
+                    <div style={{ fontSize: '0.78rem' }}>
+                      <b>{r.firma_nombre}</b>
+                      <div className="muted">{r.firma_rut} · {r.fecha_firma}</div>
+                    </div>
+                  ) : <span className="muted">Sin firmar</span>}
+                </td>
+                <td className="actions-cell">
+                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className={`btn sm${r.estado === 'pendiente_firma' ? ' primary' : ''}`}
+                      onClick={() => setOpenId(r.id)}
+                    >
+                      {r.estado === 'pendiente_firma' ? 'Ver / Firmar' : 'Ver'}
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => openApiPdf(`/entregas-epp/${r.id}/pdf`)}>PDF</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!rows.length && (
+              <tr><td colSpan={9} className="empty-cell muted">Sin fichas de entrega emitidas con los filtros actuales.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {openId && (
+        <FichaEntregaModal
+          entregaId={openId}
+          onSigned={() => { load(); onChanged?.(); }}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ===================== Página "Mis Fichas de Entrega" (Vista personal exclusiva de cada usuario) =====================
+export function MisEntregasEpp() {
+  const { user } = useAuth();
+  const [rows, setRows] = useState([]);
+  const [estado, setEstado] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(() => {
+    const qs = new URLSearchParams({ solo_mias: '1', ...(estado ? { estado } : {}) }).toString();
+    api(`/entregas-epp?${qs}`)
+      .then(setRows)
+      .catch(() => setRows([]))
+      .finally(() => setLoading(false));
+  }, [estado]);
+
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const onEvt = () => load();
+    window.addEventListener('postura:entregas-changed', onEvt);
+    return () => window.removeEventListener('postura:entregas-changed', onEvt);
+  }, [load]);
+
+  const pendientes = rows.filter((r) => r.estado === 'pendiente_firma').length;
+  const firmadas = rows.filter((r) => r.estado === 'firmada').length;
+
+  return (
+    <>
+      <div className="page-head">
+        <h1><Icon name="fileText" size={22} /> Mis Fichas de Entrega EPP</h1>
+      </div>
+
+      {!user?.personal_id && (
+        <div className="info-banner" style={{ marginBottom: 14 }}>
+          Tu cuenta de usuario aún no está vinculada a un registro de <b>Personal</b>. Solicita a un Administrador o Supervisor asociar tu usuario para visualizar y firmar tus fichas de entrega.
+        </div>
+      )}
+
+      <div className="grid stats-compact" style={{ marginBottom: 14 }}>
+        <div className="stat"><div className="n">{rows.length}</div><div className="l">Total Fichas</div></div>
+        <div className="stat"><div className="n" style={{ color: pendientes ? 'var(--ambar)' : 'var(--verde)' }}>{pendientes}</div><div className="l">Pendientes de Firma</div></div>
+        <div className="stat"><div className="n" style={{ color: 'var(--verde)' }}>{firmadas}</div><div className="l">Firmadas</div></div>
+      </div>
+
+      <div className="filters">
+        <select value={estado} onChange={(e) => setEstado(e.target.value)}>
+          <option value="">Estado: todas</option>
+          <option value="pendiente_firma">Pendientes de Firma</option>
+          <option value="firmada">Firmadas</option>
+        </select>
+        {estado && <button type="button" className="btn sm" onClick={() => setEstado('')}>× Limpiar</button>}
+      </div>
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              <th>Folio</th>
+              <th>Fecha</th>
+              <th>EPP / Prendas Recibidas</th>
+              <th>Entregado Por</th>
+              <th>Estado</th>
+              <th>Fecha Firma</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id}>
+                <td data-label="Folio"><b>#{r.id}</b></td>
+                <td data-label="Fecha" style={{ whiteSpace: 'nowrap' }}>{r.fecha_entrega}</td>
+                <td data-label="EPP / Prendas">
+                  <div><b>{r.resumen_items || `${r.items_count} ítem(s)`}</b></div>
+                  <div className="muted" style={{ fontSize: '0.75rem' }}>{r.unidades_count} unidad(es)</div>
+                </td>
+                <td data-label="Entregado Por">
+                  {r.entregado_nombre || '-'}
+                  {r.entregado_rol && <div className="muted" style={{ fontSize: '0.74rem' }}>{r.entregado_rol}</div>}
+                </td>
+                <td data-label="Estado"><Badge v={r.estado} /></td>
+                <td data-label="Fecha Firma">{r.fecha_firma || <span className="muted">Pendiente</span>}</td>
+                <td className="actions-cell">
+                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className={`btn sm${r.estado === 'pendiente_firma' ? ' primary' : ''}`}
+                      onClick={() => setOpenId(r.id)}
+                    >
+                      {r.estado === 'pendiente_firma' ? <><Icon name="edit" size={13} /> Firmar Ficha</> : 'Ver Detalle'}
+                    </button>
+                    <button type="button" className="btn sm" onClick={() => openApiPdf(`/entregas-epp/${r.id}/pdf`)}>PDF</button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+            {!loading && !rows.length && (
+              <tr><td colSpan={7} className="empty-cell muted">No tienes fichas de entrega registradas.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {openId && (
+        <FichaEntregaModal
+          entregaId={openId}
+          onSigned={load}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+    </>
+  );
+}

@@ -29,6 +29,9 @@ const LABELS_ES = {
   critica: 'Crítica',
   // Estados y tipos de revisión
   pendiente: 'Pendiente',
+  pendiente_firma: 'Pendiente de Firma',
+  firmada: 'Firmada',
+  firmar: 'Firmar',
   en_revision: 'En Revisión',
   revisado: 'Revisado',
   observado: 'Observado',

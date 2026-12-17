@@ -17,6 +17,7 @@ import {
 import {
   mountEppRoutes,
   isPrendaEpp,
+  emitirFichaEntregaParaPersona,
   syncVestimentaCreate,
   syncVestimentaUpdate,
   syncVestimentaDelete,
@@ -482,8 +483,9 @@ export function createApp() {
       await assertPersonalInScope(req.user, pid);
     }
 
-    const ids = await tx(async () => {
+    const { ids, fichas } = await tx(async () => {
       const created = [];
+      const createdFichas = [];
       for (const [pid, item] of byPerson.entries()) {
         const itemTallaRaw = item.talla !== undefined && String(item.talla).trim() !== '' ? String(item.talla).trim() : null;
         const itemModRaw = item.modelo !== undefined && String(item.modelo).trim() !== '' ? String(item.modelo).trim() : null;
@@ -511,8 +513,30 @@ export function createApp() {
           motivo: 'Entrega masiva a personal',
         });
         created.push(newVestId);
+        // Si entrega un Administrador, Supervisor o ADC, emite automáticamente la Ficha de Entrega firmable
+        if (req.user.acceso_global && req.body.emitir_ficha !== false) {
+          const fichaId = await emitirFichaEntregaParaPersona({
+            personalId: pid,
+            items: [{
+              vestimenta_id: newVestId,
+              prenda_id: prendaId,
+              prenda: prenda.nombre,
+              linea: prenda.tipo || null,
+              marca: prenda.marca || null,
+              talla,
+              modelo,
+              cantidad,
+              fecha_vencimiento: fechaVenc,
+              estado_item: estado,
+            }],
+            fechaEntrega,
+            observaciones: req.body.observaciones || null,
+            user: req.user,
+          });
+          createdFichas.push({ id: fichaId, personal_id: pid });
+        }
       }
-      return created;
+      return { ids: created, fichas: createdFichas };
     });
 
     await audit(req.user, 'crear', 'vestimenta', ids[0] || null, {
@@ -521,8 +545,9 @@ export function createApp() {
       prenda: prenda.nombre,
       personal_ids: [...byPerson.keys()],
       creados: ids.length,
+      fichas_emitidas: fichas.length,
     });
-    res.status(201).json({ ok: true, creados: ids.length, ids });
+    res.status(201).json({ ok: true, creados: ids.length, ids, fichas });
   }));
 
   // ---------- CRUD genérico ----------
@@ -570,17 +595,19 @@ export function createApp() {
         if (name === 'vestimenta') await assertPersonalInScope(req.user, data.personal_id);
       }
       for (const f of cfg.required) if (data[f] == null) throw fail(400, `Campo requerido: ${f}`);
+      let prVest = null;
       if (name === 'vestimenta' && data.prenda_id) {
-        const pr = await db.get('SELECT tipo, modelo FROM prendas WHERE id = ?', data.prenda_id);
-        if (pr && isPrendaEpp(pr.tipo)) {
+        prVest = await db.get('SELECT nombre, tipo, marca, modelo FROM prendas WHERE id = ?', data.prenda_id);
+        if (prVest && isPrendaEpp(prVest.tipo)) {
           if (!data.modelo && data.talla) data.modelo = data.talla;
-          if (!data.modelo && pr.modelo) data.modelo = pr.modelo;
+          if (!data.modelo && prVest.modelo) data.modelo = prVest.modelo;
           data.talla = null;
         }
       }
       const keys = Object.keys(data);
       const r = await db.run(`INSERT INTO ${cfg.table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...Object.values(data));
       const newId = Number(r.lastInsertRowid);
+      let ficha_entrega_id = null;
       if (name === 'vestimenta') {
         await syncVestimentaCreate({
           prendaId: data.prenda_id,
@@ -592,6 +619,26 @@ export function createApp() {
           usuarioId: req.user.id,
           motivo: 'Entrega individual a personal',
         });
+        if (req.user.acceso_global && req.body.emitir_ficha !== false && prVest) {
+          ficha_entrega_id = await emitirFichaEntregaParaPersona({
+            personalId: data.personal_id,
+            items: [{
+              vestimenta_id: newId,
+              prenda_id: data.prenda_id,
+              prenda: prVest.nombre,
+              linea: prVest.tipo || null,
+              marca: prVest.marca || null,
+              talla: data.talla ?? null,
+              modelo: data.modelo ?? null,
+              cantidad: data.cantidad ?? 1,
+              fecha_vencimiento: data.fecha_vencimiento ?? null,
+              estado_item: data.estado || 'nuevo',
+            }],
+            fechaEntrega: data.fecha_entrega || todayDate(0),
+            observaciones: req.body.observaciones || null,
+            user: req.user,
+          });
+        }
       }
       let revision_id = null;
       if (name === 'inventario') {
@@ -626,8 +673,12 @@ export function createApp() {
           }
         }
       }
-      await audit(req.user, 'crear', name, newId, data);
-      res.status(201).json(revision_id ? { id: newId, revision_id } : { id: newId });
+      await audit(req.user, 'crear', name, newId, ficha_entrega_id ? { ...data, ficha_entrega_id } : data);
+      res.status(201).json({
+        id: newId,
+        ...(revision_id ? { revision_id } : {}),
+        ...(ficha_entrega_id ? { ficha_entrega_id } : {}),
+      });
     }));
     api.put(`/${name}/:id`, can(name, 'modificar'), wrap(async (req, res) => {
       if (name === 'inventario') await assertNoEnRevision(req.user, 'inventario', req.params.id);

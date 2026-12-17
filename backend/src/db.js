@@ -448,6 +448,35 @@ CREATE TABLE IF NOT EXISTS epp_cuadratura_detalle (
   entregado_personal INTEGER NOT NULL DEFAULT 0,
   observacion TEXT
 );
+CREATE TABLE IF NOT EXISTS epp_entregas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  entregado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  entregado_nombre TEXT,
+  entregado_rol TEXT,
+  fecha_entrega TEXT NOT NULL,
+  observaciones TEXT,
+  estado TEXT NOT NULL DEFAULT 'pendiente_firma',
+  firma_nombre TEXT,
+  firma_rut TEXT,
+  firma_imagen TEXT,
+  firmado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha_firma TEXT
+);
+CREATE TABLE IF NOT EXISTS epp_entrega_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entrega_id INTEGER NOT NULL REFERENCES epp_entregas(id) ON DELETE CASCADE,
+  vestimenta_id INTEGER REFERENCES vestimenta(id) ON DELETE SET NULL,
+  prenda_id INTEGER REFERENCES prendas(id) ON DELETE SET NULL,
+  prenda TEXT NOT NULL,
+  linea TEXT,
+  marca TEXT,
+  talla TEXT,
+  modelo TEXT,
+  cantidad INTEGER NOT NULL DEFAULT 1 CHECK (cantidad >= 1),
+  fecha_vencimiento TEXT,
+  estado_item TEXT DEFAULT 'nuevo'
+);
 `;
 
 let initPromise = null;
@@ -475,6 +504,8 @@ async function runInitDb() {
       await db.get('SELECT id FROM epp_movimientos LIMIT 1');
       await db.get('SELECT id FROM epp_cuadraturas LIMIT 1');
       await db.get('SELECT id FROM epp_cuadratura_detalle LIMIT 1');
+      await db.get('SELECT id FROM epp_entregas LIMIT 1');
+      await db.get('SELECT id FROM epp_entrega_items LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;

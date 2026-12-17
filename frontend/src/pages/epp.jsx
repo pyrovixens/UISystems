@@ -4,7 +4,8 @@ import { api, openPdf } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Badge, Modal, SearchInput, SearchSelect, useUi, useModalClose, useOptions, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
-import { EntregaMasivaModal, Prendas, isPrendaEpp } from './prendas.jsx';
+import { Prendas, isPrendaEpp } from './prendas.jsx';
+import { EmitirFichaEntregaModal, FichaEntregaModal, HistorialEntregasEppPanel } from './entregasEpp.jsx';
 
 const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const formatPrendaOpt = (p) => [p.nombre, [p.marca, p.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
@@ -577,7 +578,7 @@ export function InventarioEpp() {
   const cuarteles = useOptions('cuarteles', (r) => r.nombre);
   const personalOpts = useOptions('personal', (p) => `${p.nombre || ''} ${p.apellido || ''}`.trim());
 
-  const validTabs = ['stock', 'entregas', 'cuadraturas', 'movimientos', ...(can('prendas', 'leer') ? ['catalogo'] : [])];
+  const validTabs = ['stock', 'fichas', 'entregas', 'cuadraturas', 'movimientos', ...(can('prendas', 'leer') ? ['catalogo'] : [])];
   const paramTab = searchParams.get('tab') || '';
   const tab = validTabs.includes(paramTab) ? paramTab : 'stock';
   const setTab = (next) => {
@@ -586,6 +587,7 @@ export function InventarioEpp() {
     setSearchParams(sp, { replace: true });
   };
   const [resumen, setResumen] = useState(null);
+  const [pendientesFirma, setPendientesFirma] = useState(0);
   const [items, setItems] = useState([]);
   const [prendas, setPrendas] = useState([]);
   const [lineas, setLineas] = useState([]);
@@ -614,6 +616,7 @@ export function InventarioEpp() {
   const [editItem, setEditItem] = useState(null);
   const [movItem, setMovItem] = useState(null);
   const [entregaModal, setEntregaModal] = useState(null); // null | { prenda_id, talla }
+  const [signFichaId, setSignFichaId] = useState(null);
   const [cuadOpen, setCuadOpen] = useState(false);
   const [verCuad, setVerCuad] = useState(null);
 
@@ -658,6 +661,7 @@ export function InventarioEpp() {
   const loadCatalogo = useCallback(() => {
     api('/prendas').then(setPrendas).catch(() => {});
     api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+    api('/entregas-epp/resumen').then((r) => setPendientesFirma(r.pendientes_total || 0)).catch(() => {});
   }, []);
 
   const reloadAll = useCallback(() => {
@@ -671,8 +675,13 @@ export function InventarioEpp() {
   useEffect(() => {
     loadCatalogo();
     const onCatalogSync = () => { loadCatalogo(); loadStock(); };
+    const onEntregasSync = () => { loadCatalogo(); loadStock(); };
     window.addEventListener('postura:prendas-changed', onCatalogSync);
-    return () => window.removeEventListener('postura:prendas-changed', onCatalogSync);
+    window.addEventListener('postura:entregas-changed', onEntregasSync);
+    return () => {
+      window.removeEventListener('postura:prendas-changed', onCatalogSync);
+      window.removeEventListener('postura:entregas-changed', onEntregasSync);
+    };
   }, [loadCatalogo, loadStock]);
 
   useEffect(() => { loadStock(); }, [loadStock]);
@@ -733,12 +742,12 @@ export function InventarioEpp() {
         </h1>
         <div className="actions">
           {can('inventario_epp', 'escribir') && (
-            <button type="button" className="btn primary" onClick={() => setEditItem({})}>+ Ingresar Stock</button>
-          )}
-          {can('vestimenta', 'escribir') && (
-            <button type="button" className="btn" onClick={() => setEntregaModal({ prenda_id: '', talla: '' })}>
-              <Icon name="packageCheck" size={14} /> Entregar a Personal
+            <button type="button" className="btn primary" onClick={() => setEntregaModal({ prenda_id: '', talla: '' })}>
+              <Icon name="fileText" size={14} /> + Emitir Ficha de Entrega
             </button>
+          )}
+          {can('inventario_epp', 'escribir') && (
+            <button type="button" className="btn" onClick={() => setEditItem({})}>+ Ingresar Stock</button>
           )}
           {can('inventario_epp', 'escribir') && (
             <button type="button" className="btn" onClick={() => setCuadOpen(true)} disabled={!items.length}>
@@ -767,6 +776,9 @@ export function InventarioEpp() {
       <div className="tabs">
         <button type="button" className={`tab${tab === 'stock' ? ' active' : ''}`} onClick={() => setTab('stock')}>
           Stock y Conteo ({items.length})
+        </button>
+        <button type="button" className={`tab${tab === 'fichas' ? ' active' : ''}`} onClick={() => setTab('fichas')}>
+          Fichas de Entrega {pendientesFirma > 0 && <span className="pill-count" style={{ marginLeft: 4 }}>{pendientesFirma}</span>}
         </button>
         <button type="button" className={`tab${tab === 'entregas' ? ' active' : ''}`} onClick={() => setTab('entregas')}>
           Entregado a Personal ({r.total_entregado})
@@ -895,6 +907,13 @@ export function InventarioEpp() {
             </table>
           </div>
         </>
+      )}
+
+      {tab === 'fichas' && (
+        <HistorialEntregasEppPanel
+          onChanged={reloadAll}
+          onEmitir={() => setEntregaModal({ prenda_id: '', talla: '' })}
+        />
       )}
 
       {tab === 'entregas' && (
@@ -1103,11 +1122,20 @@ export function InventarioEpp() {
       )}
 
       {entregaModal && (
-        <EntregaMasivaModal
+        <EmitirFichaEntregaModal
           initialPrendaId={entregaModal.prenda_id || ''}
-          initialTalla={entregaModal.talla || ''}
+          initialVariante={entregaModal.talla || ''}
           onClose={() => setEntregaModal(null)}
           onDone={reloadAll}
+          onOpenSign={(fid) => setSignFichaId(fid)}
+        />
+      )}
+
+      {signFichaId && (
+        <FichaEntregaModal
+          entregaId={signFichaId}
+          onSigned={reloadAll}
+          onClose={() => setSignFichaId(null)}
         />
       )}
 

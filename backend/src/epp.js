@@ -167,6 +167,76 @@ export async function syncVestimentaDelete({ before, usuarioId }) {
   });
 }
 
+/**
+ * Emite una Ficha de Entrega EPP pendiente de firma para un integrante del personal
+ * y notifica a su cuenta de usuario vinculada (si existe).
+ */
+export async function emitirFichaEntregaParaPersona({
+  personalId,
+  items = [],
+  fechaEntrega = null,
+  observaciones = null,
+  user,
+}) {
+  const pid = Number(personalId);
+  const ts = nowLocal();
+  const fecha = fechaEntrega ? String(fechaEntrega).trim() : ts;
+  const emisorNombre = user?.nombre || user?.username || 'Sistema';
+  const emisorRol = user?.rol || null;
+
+  const head = await db.run(
+    `INSERT INTO epp_entregas
+      (personal_id, entregado_por, entregado_nombre, entregado_rol, fecha_entrega, observaciones, estado)
+     VALUES (?,?,?,?,?,?,'pendiente_firma')`,
+    pid,
+    user?.id ?? null,
+    emisorNombre,
+    emisorRol,
+    fecha,
+    observaciones ? String(observaciones).trim() : null,
+  );
+  const entregaId = Number(head.lastInsertRowid);
+
+  for (const it of items) {
+    await db.run(
+      `INSERT INTO epp_entrega_items
+        (entrega_id, vestimenta_id, prenda_id, prenda, linea, marca, talla, modelo, cantidad, fecha_vencimiento, estado_item)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      entregaId,
+      it.vestimenta_id ?? null,
+      it.prenda_id ?? null,
+      it.prenda,
+      it.linea ?? null,
+      it.marca ?? null,
+      it.talla ?? null,
+      it.modelo ?? null,
+      Math.max(1, Number(it.cantidad) || 1),
+      it.fecha_vencimiento ?? null,
+      it.estado_item || 'nuevo',
+    );
+  }
+
+  // Notifica al usuario vinculado a este personal (para que firme su ficha)
+  const linkedUsers = await db.all('SELECT id FROM usuarios WHERE activo = 1 AND personal_id = ?', pid);
+  const totalUnid = items.reduce((a, x) => a + Math.max(1, Number(x.cantidad) || 1), 0);
+  const resumenPrendas = items.slice(0, 3).map((x) => `${x.prenda}${x.cantidad > 1 ? ` (x${x.cantidad})` : ''}`).join(', ')
+    + (items.length > 3 ? ` (+${items.length - 3} más)` : '');
+  for (const lu of linkedUsers) {
+    await db.run(
+      'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+      lu.id,
+      null,
+      `Ficha de Entrega EPP #${entregaId} pendiente de firma`,
+      `${emisorNombre}${emisorRol ? ` (${emisorRol})` : ''} registró la entrega de ${totalUnid} unidad(es): ${resumenPrendas}. Ingresa a "Mis Fichas de Entrega" para revisar y firmar.`,
+      null,
+      'pendiente',
+      ts,
+    );
+  }
+
+  return entregaId;
+}
+
 /** Sincroniza cualquier (prenda_id, talla/modelo) que exista en `vestimenta` pero aún no tenga fila en `inventario_epp`. */
 async function syncMissingFromVestimenta() {
   const ts = nowLocal();
@@ -742,4 +812,357 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
       firmas(doc, ['Realizado por', 'Encargado de Bodega', 'V°B° Supervisor / ADC']);
     }, { landscape: true });
   }));
+
+  // ============================================================================
+  // FICHAS DE ENTREGA EPP CON FIRMA DIGITAL
+  // - Historial completo y emisión: SOLO Administrador, Supervisor y ADC
+  // - Cada usuario normal solo puede ver, firmar y descargar SUS propias fichas
+  // ============================================================================
+  const ENTREGA_SELECT = `
+    SELECT e.id, e.personal_id, e.entregado_por, e.entregado_nombre, e.entregado_rol,
+           e.fecha_entrega, e.observaciones, e.estado,
+           e.firma_nombre, e.firma_rut, e.firmado_por, e.fecha_firma,
+           (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
+           p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel,
+           COALESCE((SELECT CAST(COUNT(*) AS INTEGER) FROM epp_entrega_items it WHERE it.entrega_id = e.id), 0) AS items_count,
+           COALESCE((SELECT CAST(SUM(it.cantidad) AS INTEGER) FROM epp_entrega_items it WHERE it.entrega_id = e.id), 0) AS unidades_count
+    FROM epp_entregas e
+    JOIN personal p ON p.id = e.personal_id
+    LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+  `;
+
+  const canAccessEntrega = (user, entrega) => {
+    if (!user || !entrega) return false;
+    if (user.acceso_global) return true;
+    return Boolean(user.personal_id && Number(entrega.personal_id) === Number(user.personal_id));
+  };
+
+  api.get('/entregas-epp/resumen', wrap(async (req, res) => {
+    const myPid = req.user?.personal_id ? Number(req.user.personal_id) : null;
+    const pendientes_mias = myPid
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE personal_id = ? AND estado = 'pendiente_firma'", myPid))?.n || 0)
+      : 0;
+    const pendientes_total = req.user?.acceso_global
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado = 'pendiente_firma'"))?.n || 0)
+      : 0;
+    res.json({
+      pendientes_mias,
+      pendientes_total,
+      es_gestor: !!req.user?.acceso_global,
+      tiene_personal_vinculado: Boolean(myPid),
+    });
+  }));
+
+  api.get('/entregas-epp', wrap(async (req, res) => {
+    const isGlobal = !!req.user?.acceso_global;
+    const myPid = req.user?.personal_id ? Number(req.user.personal_id) : null;
+    if (!isGlobal && !myPid) return res.json([]);
+
+    const where = [];
+    const params = [];
+    if (!isGlobal || req.query.solo_mias === '1') {
+      if (!myPid) return res.json([]);
+      where.push('e.personal_id = ?');
+      params.push(myPid);
+    } else {
+      if (req.query.personal_id) { where.push('e.personal_id = ?'); params.push(req.query.personal_id); }
+      if (req.query.cuartel_id) { where.push('p.cuartel_id = ?'); params.push(req.query.cuartel_id); }
+    }
+    if (req.query.estado) { where.push('e.estado = ?'); params.push(req.query.estado); }
+    if (req.query.q) {
+      const like = `%${req.query.q}%`;
+      where.push("(LOWER(p.nombre || ' ' || COALESCE(p.apellido, '')) LIKE LOWER(?) OR LOWER(COALESCE(p.rut, '')) LIKE LOWER(?) OR LOWER(COALESCE(e.entregado_nombre, '')) LIKE LOWER(?) OR LOWER(COALESCE(e.firma_nombre, '')) LIKE LOWER(?) OR CAST(e.id AS TEXT) LIKE ?)");
+      params.push(like, like, like, like, like);
+    }
+
+    const rows = await db.all(
+      `${ENTREGA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE e.estado WHEN 'pendiente_firma' THEN 0 ELSE 1 END, e.id DESC LIMIT 300`,
+      ...params,
+    );
+
+    if (!rows.length) return res.json([]);
+    const ids = rows.map((r) => r.id);
+    const ph = ids.map(() => '?').join(',');
+    const allItems = await db.all(`SELECT entrega_id, prenda, linea, talla, modelo, cantidad FROM epp_entrega_items WHERE entrega_id IN (${ph}) ORDER BY id ASC`, ...ids);
+    const byEntrega = new Map();
+    for (const it of allItems) {
+      const list = byEntrega.get(it.entrega_id) || [];
+      list.push(it);
+      byEntrega.set(it.entrega_id, list);
+    }
+    res.json(rows.map((r) => {
+      const its = byEntrega.get(r.id) || [];
+      const resumen_items = its.slice(0, 3).map((x) => {
+        const det = isPrendaEpp(x.linea) ? (x.modelo ? ` (${x.modelo})` : '') : (x.talla ? ` (${x.talla})` : '');
+        return `${x.prenda}${det}${x.cantidad > 1 ? ` x${x.cantidad}` : ''}`;
+      }).join(', ') + (its.length > 3 ? ` +${its.length - 3}` : '');
+      return { ...r, resumen_items };
+    }));
+  }));
+
+  api.get('/entregas-epp/:id', wrap(async (req, res) => {
+    const row = await db.get(
+      `SELECT e.*,
+              (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
+              p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel
+       FROM epp_entregas e
+       JOIN personal p ON p.id = e.personal_id
+       LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE e.id = ?`,
+      req.params.id,
+    );
+    if (!row) throw fail(404, 'Ficha de entrega no encontrada');
+    if (!canAccessEntrega(req.user, row)) {
+      throw fail(403, 'Acceso restringido: solo puedes consultar tus propias fichas de entrega.');
+    }
+    const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
+    res.json({
+      ...row,
+      items,
+      puede_firmar: row.estado === 'pendiente_firma' && canAccessEntrega(req.user, row),
+    });
+  }));
+
+  api.post('/entregas-epp', ...guard('escribir'), wrap(async (req, res) => {
+    const rawPids = Array.isArray(req.body.personal_ids) && req.body.personal_ids.length
+      ? req.body.personal_ids
+      : (req.body.personal_id ? [req.body.personal_id] : []);
+    const pids = [...new Set(rawPids.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!pids.length) throw fail(400, 'Seleccione al menos un integrante del personal');
+
+    const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
+    if (!rawItems.length) throw fail(400, 'Agregue al menos un EPP o prenda para entregar');
+
+    const fechaEntrega = req.body.fecha_entrega ? String(req.body.fecha_entrega).trim() : todayDate(0);
+    const observaciones = req.body.observaciones ? String(req.body.observaciones).trim() : null;
+
+    // Validar personas y prendas antes de iniciar la transacción
+    const personasMap = new Map();
+    for (const pid of pids) {
+      const p = await db.get("SELECT id, (nombre || ' ' || COALESCE(apellido, '')) AS persona FROM personal WHERE id = ?", pid);
+      if (!p) throw fail(404, `Personal N° ${pid} no encontrado`);
+      personasMap.set(pid, p.persona);
+    }
+
+    const parsedItems = [];
+    for (const raw of rawItems) {
+      const prendaId = Number(raw?.prenda_id);
+      if (!Number.isInteger(prendaId) || prendaId <= 0) throw fail(400, 'Todas las filas deben tener una prenda seleccionada');
+      const pr = await db.get('SELECT * FROM prendas WHERE id = ?', prendaId);
+      if (!pr) throw fail(404, `Prenda N° ${prendaId} no encontrada`);
+      const cantidad = raw.cantidad == null || raw.cantidad === '' ? 1 : Number(raw.cantidad);
+      if (!Number.isFinite(cantidad) || !Number.isInteger(cantidad) || cantidad < 1) {
+        throw fail(400, `Cantidad inválida para "${pr.nombre}" (debe ser un entero mayor o igual a 1)`);
+      }
+      const esEpp = isPrendaEpp(pr.tipo);
+      const rawTalla = raw.talla != null && String(raw.talla).trim() !== '' ? String(raw.talla).trim() : null;
+      const rawModelo = raw.modelo != null && String(raw.modelo).trim() !== '' ? String(raw.modelo).trim() : null;
+      const talla = esEpp ? null : rawTalla;
+      const modelo = esEpp ? (rawModelo || rawTalla || (pr.modelo ? String(pr.modelo).trim() : null)) : null;
+      const fechaVenc = raw.fecha_vencimiento ? String(raw.fecha_vencimiento).trim() : null;
+      const estado = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].includes(raw.estado) ? raw.estado : 'nuevo';
+      parsedItems.push({ pr, talla, modelo, cantidad, fechaVenc, estado });
+    }
+
+    const fichas = await tx(async () => {
+      const out = [];
+      for (const pid of pids) {
+        const fichaItems = [];
+        for (const it of parsedItems) {
+          const rVest = await db.run(
+            'INSERT INTO vestimenta (personal_id, prenda_id, talla, modelo, cantidad, fecha_entrega, fecha_vencimiento, estado) VALUES (?,?,?,?,?,?,?,?)',
+            pid, it.pr.id, it.talla, it.modelo, it.cantidad, fechaEntrega, it.fechaVenc, it.estado,
+          );
+          const vestId = Number(rVest.lastInsertRowid);
+          await syncVestimentaCreate({
+            prendaId: it.pr.id,
+            talla: it.talla,
+            modelo: it.modelo,
+            cantidad: it.cantidad,
+            personalId: pid,
+            vestimentaId: vestId,
+            usuarioId: req.user.id,
+            motivo: 'Ficha de entrega EPP',
+          });
+          fichaItems.push({
+            vestimenta_id: vestId,
+            prenda_id: it.pr.id,
+            prenda: it.pr.nombre,
+            linea: it.pr.tipo || null,
+            marca: it.pr.marca || null,
+            talla: it.talla,
+            modelo: it.modelo,
+            cantidad: it.cantidad,
+            fecha_vencimiento: it.fechaVenc,
+            estado_item: it.estado,
+          });
+        }
+        const entregaId = await emitirFichaEntregaParaPersona({
+          personalId: pid,
+          items: fichaItems,
+          fechaEntrega,
+          observaciones,
+          user: req.user,
+        });
+        out.push({ id: entregaId, personal_id: pid, persona: personasMap.get(pid) });
+      }
+      return out;
+    });
+
+    await audit(req.user, 'crear', 'inventario_epp', fichas[0]?.id || null, {
+      accion_detalle: 'emitir_ficha_entrega',
+      creadas: fichas.length,
+      items_por_ficha: parsedItems.length,
+      personal_ids: pids,
+    });
+    res.status(201).json({ ok: true, creadas: fichas.length, fichas });
+  }));
+
+  api.post('/entregas-epp/:id/firmar', wrap(async (req, res) => {
+    const row = await db.get('SELECT * FROM epp_entregas WHERE id = ?', req.params.id);
+    if (!row) throw fail(404, 'Ficha de entrega no encontrada');
+    if (!canAccessEntrega(req.user, row)) {
+      throw fail(403, 'Acceso restringido: solo el destinatario o un Supervisor/ADC puede firmar esta ficha.');
+    }
+    if (row.estado === 'firmada') {
+      throw fail(400, 'Esta ficha de entrega ya se encuentra firmada.');
+    }
+
+    const firmaNombre = String(req.body.firma_nombre || '').trim();
+    const firmaRut = String(req.body.firma_rut || '').trim();
+    const firmaImagen = String(req.body.firma_imagen || '').trim();
+
+    if (firmaNombre.length < 3) throw fail(400, 'Ingrese su nombre completo para firmar.');
+    if (firmaRut.length < 6) throw fail(400, 'Ingrese su RUT válido para firmar.');
+    if (!firmaImagen.startsWith('data:image/png;base64,') || firmaImagen.length < 100 || firmaImagen.length > 350000) {
+      throw fail(400, 'Dibuje su firma en el recuadro antes de confirmar.');
+    }
+
+    const ts = nowLocal();
+    await tx(async () => {
+      await db.run(
+        `UPDATE epp_entregas
+         SET estado = 'firmada', firma_nombre = ?, firma_rut = ?, firma_imagen = ?, firmado_por = ?, fecha_firma = ?
+         WHERE id = ?`,
+        firmaNombre, firmaRut, firmaImagen, req.user.id, ts, row.id,
+      );
+      if (row.entregado_por && Number(row.entregado_por) !== Number(req.user.id)) {
+        await db.run(
+          'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+          row.entregado_por,
+          null,
+          `Ficha de Entrega EPP #${row.id} firmada`,
+          `${firmaNombre} (RUT ${firmaRut}) firmó conforme la recepción de la Ficha de Entrega EPP #${row.id}.`,
+          'pendiente',
+          'revisado',
+          ts,
+        );
+      }
+    });
+
+    await audit(req.user, 'firmar', 'inventario_epp', row.id, { firma_nombre: firmaNombre, firma_rut: firmaRut, fecha_firma: ts });
+    const updated = await db.get(
+      `SELECT e.*, (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
+              p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel
+       FROM epp_entregas e JOIN personal p ON p.id = e.personal_id LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE e.id = ?`,
+      row.id,
+    );
+    const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
+    res.json({ ...updated, items, puede_firmar: false });
+  }));
+
+  // PDF Comprobante de Ficha de Entrega (accesible por el destinatario o por Admin/Supervisor/ADC)
+  const handleEntregaPdf = wrap(async (req, res) => {
+    const row = await db.get(
+      `SELECT e.*, (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
+              p.rut, p.rango, p.cargo, c.nombre AS cuartel
+       FROM epp_entregas e
+       JOIN personal p ON p.id = e.personal_id
+       LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE e.id = ?`,
+      req.params.id,
+    );
+    if (!row) throw fail(404, 'Ficha de entrega no encontrada');
+    if (!canAccessEntrega(req.user, row)) {
+      throw fail(403, 'Acceso restringido: solo puedes descargar tus propias fichas de entrega.');
+    }
+    const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
+
+    pdfResponse(res, `ficha-entrega-epp-${row.id}.pdf`, `Ficha de Entrega de EPP N° ${row.id}`, (doc) => {
+      kv(doc, [
+        ['Folio', `N° ${row.id}`],
+        ['Estado', row.estado === 'firmada' ? 'FIRMADA CONFORME' : 'PENDIENTE DE FIRMA'],
+        ['Fecha de entrega', row.fecha_entrega],
+        ['Personal receptor', `${row.persona} · RUT: ${row.rut || '-'}`],
+        ['Rango / Cargo / Cuartel', `${row.rango || '-'} · ${row.cargo || '-'} · ${row.cuartel || '-'}`],
+        ['Entregado por', `${row.entregado_nombre || '-'}${row.entregado_rol ? ` (${row.entregado_rol})` : ''}`],
+        ...(row.observaciones ? [['Observaciones', row.observaciones]] : []),
+      ]);
+
+      table(doc, [
+        { header: 'Prenda / EPP', key: 'prenda_txt', width: 140 },
+        { header: 'Línea', key: 'linea', width: 70 },
+        { header: 'Talla / Modelo', key: 'var_txt', width: 85 },
+        { header: 'Cant.', key: 'cantidad', width: 35 },
+        { header: 'Vence', key: 'vence', width: 65 },
+        { header: 'Estado', key: 'estado_item', width: 65 },
+      ], items.map((it) => {
+        const esEpp = isPrendaEpp(it.linea);
+        return {
+          ...it,
+          prenda_txt: [it.prenda, it.marca].filter(Boolean).join(' · '),
+          linea: it.linea || '-',
+          var_txt: esEpp ? (it.modelo || '-') : (it.talla || '-'),
+          vence: it.fecha_vencimiento || 'No aplica',
+        };
+      }));
+
+      doc.font('Helvetica').fontSize(8.8).fillColor('#333')
+        .text('Declaro haber recibido conforme los elementos de protección personal y/o vestimenta detallados en la presente ficha, comprometiéndome a su correcto uso, cuidado y devolución cuando corresponda.')
+        .moveDown(1.2);
+
+      const usableW = doc.page.width - 80;
+      if (doc.y > doc.page.height - 150) doc.addPage();
+      const boxTop = doc.y;
+      const colW = usableW / 2;
+
+      // Columna izquierda: Firma del receptor
+      if (row.estado === 'firmada' && row.firma_imagen?.startsWith('data:image/png;base64,')) {
+        try {
+          const imgBuf = Buffer.from(row.firma_imagen.slice('data:image/png;base64,'.length), 'base64');
+          doc.image(imgBuf, 40 + 25, boxTop, { fit: [colW - 50, 56], align: 'center', valign: 'center' });
+        } catch { /* ignore invalid image */ }
+      } else {
+        doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#888')
+          .text('(Pendiente de firma)', 40, boxTop + 22, { width: colW, align: 'center' });
+      }
+      const lineY = boxTop + 62;
+      doc.moveTo(40 + 20, lineY).lineTo(40 + colW - 20, lineY).strokeColor('#000').stroke();
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#000')
+        .text('Recibe Conforme', 40, lineY + 4, { width: colW, align: 'center' });
+      if (row.estado === 'firmada') {
+        doc.font('Helvetica').fontSize(8.3).fillColor('#222')
+          .text(`${row.firma_nombre || '-'}`, 40, lineY + 17, { width: colW, align: 'center' })
+          .text(`RUT: ${row.firma_rut || '-'}`, 40, lineY + 28, { width: colW, align: 'center' })
+          .text(`Firmado: ${row.fecha_firma || '-'}`, 40, lineY + 39, { width: colW, align: 'center' });
+      } else {
+        doc.font('Helvetica').fontSize(8.3).fillColor('#666')
+          .text(`${row.persona}`, 40, lineY + 17, { width: colW, align: 'center' })
+          .text(`RUT: ${row.rut || '-'}`, 40, lineY + 28, { width: colW, align: 'center' });
+      }
+
+      // Columna derecha: Emisor (Supervisor / ADC / Admin)
+      const rightX = 40 + colW;
+      doc.moveTo(rightX + 20, lineY).lineTo(rightX + colW - 20, lineY).strokeColor('#000').stroke();
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#000')
+        .text('Entrega Conforme', rightX, lineY + 4, { width: colW, align: 'center' });
+      doc.font('Helvetica').fontSize(8.3).fillColor('#222')
+        .text(`${row.entregado_nombre || '-'}`, rightX, lineY + 17, { width: colW, align: 'center' })
+        .text(`${row.entregado_rol || ''}`, rightX, lineY + 28, { width: colW, align: 'center' });
+    });
+  });
+
+  api.get('/entregas-epp/:id/pdf', handleEntregaPdf);
+  pdf.get('/entrega-epp/:id', handleEntregaPdf);
 }

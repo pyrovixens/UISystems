@@ -11,6 +11,7 @@ import { Cuarteles, Unidades, Dotaciones, Reglas } from './pages/crud.jsx';
 import { Personal, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
 import { Inventario, Implementos } from './pages/inventario.jsx';
 import { InventarioEpp } from './pages/epp.jsx';
+import { MisEntregasEpp } from './pages/entregasEpp.jsx';
 import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
 import { UnidadFicha } from './pages/ficha.jsx';
 import { Revisiones } from './pages/revisiones.jsx';
@@ -20,6 +21,7 @@ const MENU = [
   ['general', 'General', [
     ['/', 'Panel de Control', null, Dashboard],
     ['/revisiones', 'Revisión Supervisor', null, Revisiones],
+    ['/mis-entregas', 'Mis Fichas de Entrega', null, MisEntregasEpp],
   ]],
   ['operacion', 'Operación', [
     ['/cuarteles', 'Cuarteles', 'cuarteles', Cuarteles], ['/unidades', 'Unidades / Oficinas', 'unidades', Unidades],
@@ -210,6 +212,8 @@ function Layout() {
   const isSup = can('revisiones', 'modificar');
   const [fallas, setFallas] = useState(0);
   const [revPend, setRevPend] = useState(0);
+  const [entregasMiasPend, setEntregasMiasPend] = useState(0);
+  const [entregasTotalPend, setEntregasTotalPend] = useState(0);
   const [notifs, setNotifs] = useState({ no_leidas: 0, items: [] });
   const [showNotifs, setShowNotifs] = useState(false);
   const [closingNotifs, setClosingNotifs] = useState(false);
@@ -269,6 +273,10 @@ function Layout() {
   useEffect(() => {
     const loadFallas = (silent = false) => can('fallas') && api('/fallas?estado=activas', { silent }).then((r) => setFallas(r.length)).catch(() => { });
     const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => { });
+    const loadEntregas = (silent = false) => api('/entregas-epp/resumen', { silent }).then((r) => {
+      setEntregasMiasPend(r.pendientes_mias || 0);
+      setEntregasTotalPend(r.pendientes_total || 0);
+    }).catch(() => { });
     const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then((res) => {
       const topId = res?.items?.[0]?.id || 0;
       if (lastNotifIdRef.current > 0 && topId > lastNotifIdRef.current) {
@@ -279,21 +287,26 @@ function Layout() {
     }).catch(() => { });
     loadFallas(true);
     loadRevs(true);
+    loadEntregas(true);
     loadNotifs(true);
     const t = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       loadFallas(true);
       loadRevs(true);
+      loadEntregas(true);
       loadNotifs(true);
     }, 15000);
     const onRev = () => { loadRevs(false); loadNotifs(false); };
     const onFal = () => loadFallas(false);
+    const onEnt = () => { loadEntregas(false); loadNotifs(false); };
     window.addEventListener('postura:fallas-changed', onFal);
     window.addEventListener('postura:revisiones-changed', onRev);
+    window.addEventListener('postura:entregas-changed', onEnt);
     return () => {
       clearInterval(t);
       window.removeEventListener('postura:fallas-changed', onFal);
       window.removeEventListener('postura:revisiones-changed', onRev);
+      window.removeEventListener('postura:entregas-changed', onEnt);
     };
   }, []); // eslint-disable-line
 
@@ -353,6 +366,8 @@ function Layout() {
                 <span>{to === '/revisiones' && !isSup ? 'En Revisión (Míos)' : label}</span>
                 {to === '/fallas' && fallas > 0 && <span className="pill-count">{fallas}</span>}
                 {to === '/revisiones' && revPend > 0 && <span className="pill-count">{revPend}</span>}
+                {to === '/mis-entregas' && entregasMiasPend > 0 && <span className="pill-count">{entregasMiasPend}</span>}
+                {to === '/inventario-epp' && entregasTotalPend > 0 && <span className="pill-count">{entregasTotalPend}</span>}
               </NavLink>
             ))}</div>
         ))}

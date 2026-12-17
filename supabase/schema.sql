@@ -305,6 +305,37 @@ CREATE TABLE IF NOT EXISTS epp_cuadratura_detalle (
   observacion TEXT
 );
 
+CREATE TABLE IF NOT EXISTS epp_entregas (
+  id BIGSERIAL PRIMARY KEY,
+  personal_id BIGINT NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
+  entregado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  entregado_nombre TEXT,
+  entregado_rol TEXT,
+  fecha_entrega TEXT NOT NULL,
+  observaciones TEXT,
+  estado TEXT NOT NULL DEFAULT 'pendiente_firma',
+  firma_nombre TEXT,
+  firma_rut TEXT,
+  firma_imagen TEXT,
+  firmado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha_firma TEXT
+);
+
+CREATE TABLE IF NOT EXISTS epp_entrega_items (
+  id BIGSERIAL PRIMARY KEY,
+  entrega_id BIGINT NOT NULL REFERENCES epp_entregas(id) ON DELETE CASCADE,
+  vestimenta_id BIGINT REFERENCES vestimenta(id) ON DELETE SET NULL,
+  prenda_id BIGINT REFERENCES prendas(id) ON DELETE SET NULL,
+  prenda TEXT NOT NULL,
+  linea TEXT,
+  marca TEXT,
+  talla TEXT,
+  modelo TEXT,
+  cantidad INTEGER NOT NULL DEFAULT 1 CHECK (cantidad >= 1),
+  fecha_vencimiento TEXT,
+  estado_item TEXT DEFAULT 'nuevo'
+);
+
 -- Índices recomendados para rendimiento operativo y claves foráneas
 CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
@@ -348,6 +379,13 @@ CREATE INDEX IF NOT EXISTS idx_epp_cuadraturas_fecha ON epp_cuadraturas(fecha DE
 CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_cuad ON epp_cuadratura_detalle(cuadratura_id);
 CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_inv ON epp_cuadratura_detalle(inventario_epp_id);
 CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_prenda ON epp_cuadratura_detalle(prenda_id);
+CREATE INDEX IF NOT EXISTS idx_epp_entregas_personal ON epp_entregas(personal_id);
+CREATE INDEX IF NOT EXISTS idx_epp_entregas_emisor ON epp_entregas(entregado_por);
+CREATE INDEX IF NOT EXISTS idx_epp_entregas_firmado ON epp_entregas(firmado_por);
+CREATE INDEX IF NOT EXISTS idx_epp_entregas_estado ON epp_entregas(estado);
+CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_entrega ON epp_entrega_items(entrega_id);
+CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_vestimenta ON epp_entrega_items(vestimenta_id);
+CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_prenda ON epp_entrega_items(prenda_id);
 
 -- Seguridad Supabase: activar Row Level Security en todas las tablas para bloquear
 -- acceso directo vía llave pública anon/PostgREST (el backend conecta vía DATABASE_URL)
@@ -376,3 +414,5 @@ ALTER TABLE inventario_epp ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_movimientos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_cuadraturas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_cuadratura_detalle ENABLE ROW LEVEL SECURITY;
+ALTER TABLE epp_entregas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE epp_entrega_items ENABLE ROW LEVEL SECURITY;
