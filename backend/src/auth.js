@@ -12,8 +12,8 @@ if (process.env.NODE_ENV === 'production' && (SECRET === DEFAULT_SECRET || SECRE
 const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 export const SERVER_BOOT_ID = process.env.SERVER_BOOT_ID || (IS_SERVERLESS ? 'serverless' : crypto.randomUUID());
 export const SECURITY_POLICY = {
-  idle_timeout_minutes: Math.max(1, Number(process.env.IDLE_TIMEOUT_MINUTES) || 15),
-  session_max_hours: Math.max(1, Number(process.env.SESSION_MAX_HOURS) || 8),
+  idle_timeout_minutes: Math.max(1, Number(process.env.IDLE_TIMEOUT_MINUTES) || 60),
+  session_max_hours: Math.max(1, Number(process.env.SESSION_MAX_HOURS) || 12),
   max_failed_attempts: Math.max(3, Number(process.env.LOGIN_MAX_ATTEMPTS) || 5),
   lockout_minutes: Math.max(1, Number(process.env.LOGIN_LOCKOUT_MINUTES) || 15),
   password_min_length: 8,
@@ -139,34 +139,48 @@ export async function authRequired(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7).trim() : null;
   if (!token) return res.status(401).json({ error: 'No autenticado', code: 'NO_TOKEN' });
+
+  let payload;
   try {
-    const payload = jwt.verify(token, SECRET);
-    if (payload.boot && payload.boot !== SERVER_BOOT_ID) {
-      return res.status(401).json({ error: 'El sistema se reinició. Inicie sesión nuevamente.', code: 'SERVER_RESTARTED' });
-    }
+    payload = jwt.verify(token, SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Sesión expirada o no válida', code: 'TOKEN_INVALID' });
+  }
+
+  if (payload.boot && payload.boot !== SERVER_BOOT_ID) {
+    return res.status(401).json({ error: 'El sistema se reinició. Inicie sesión nuevamente.', code: 'SERVER_RESTARTED' });
+  }
+
+  try {
     const ses = payload.jti ? await db.get('SELECT * FROM sesiones WHERE jti = ?', payload.jti) : null;
     if (!ses || ses.revocada) {
       return res.status(401).json({ error: 'Sesión cerrada o revocada. Inicie sesión nuevamente.', code: 'SESSION_REVOKED' });
     }
     const idleMs = SECURITY_POLICY.idle_timeout_minutes * 60 * 1000;
+    const isSilent = req.headers['x-silent-poll'] === '1';
     const now = Date.now();
     const u = await db.get(`${USER_WITH_ROLE_SQL} WHERE u.id = ?`, payload.id);
     if (!u || !u.activo) return res.status(401).json({ error: 'Sesión inválida', code: 'USER_INACTIVE' });
 
-    if (now - Number(ses.ultima_actividad) > idleMs) {
+    const elapsed = now - Number(ses.ultima_actividad);
+    // Margen extra en polls silenciosos para no cerrar la sesión antes de que el usuario confirme la alerta
+    const effectiveIdleMs = isSilent ? idleMs + 2 * 60 * 1000 : idleMs;
+    if (elapsed > effectiveIdleMs) {
       await logoutSession(ses.jti, u, 'logout_inactividad');
       return res.status(401).json({ error: 'Sesión cerrada por inactividad. Inicie sesión nuevamente.', code: 'IDLE_TIMEOUT' });
     }
 
-    if (req.headers['x-silent-poll'] !== '1') {
+    if (!isSilent && elapsed >= 15000) {
       await db.run('UPDATE sesiones SET ultima_actividad = ? WHERE jti = ?', now, ses.jti);
     }
 
     req.user = await publicUser(u);
     req.sessionJti = ses.jti;
     next();
-  } catch {
-    res.status(401).json({ error: 'Sesión expirada o no válida', code: 'TOKEN_INVALID' });
+  } catch (err) {
+    // Error transitorio de BD/red: devolver 503 para NO cerrar la sesión del usuario
+    console.error('[authRequired] Error temporal de base de datos:', err?.code || err?.message || err);
+    return res.status(503).json({ error: 'Conexión temporalmente ocupada. Intente nuevamente.', code: 'DB_TEMPORARY_ERROR' });
   }
 }
 

@@ -846,9 +846,18 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     const pendientes_total = req.user?.acceso_global
       ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado IN ('pendiente_firma', 'en_revision_firma')"))?.n || 0)
       : 0;
+    const firmadas_por_validar = req.user?.acceso_global
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado = 'firmada'"))?.n || 0)
+      : 0;
+    const validadas_total = req.user?.acceso_global
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado = 'validada'"))?.n || 0)
+      : 0;
     res.json({
       pendientes_mias,
       pendientes_total,
+      firmadas_por_validar,
+      validadas_total,
+      por_atender_gestor: pendientes_total + firmadas_por_validar,
       es_gestor: !!req.user?.acceso_global,
       tiene_personal_vinculado: Boolean(myPid),
     });

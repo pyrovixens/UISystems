@@ -661,7 +661,7 @@ export function InventarioEpp() {
   const loadCatalogo = useCallback(() => {
     api('/prendas').then(setPrendas).catch(() => {});
     api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
-    api('/entregas-epp/resumen').then((r) => setPendientesFirma(r.pendientes_total || 0)).catch(() => {});
+    api('/entregas-epp/resumen').then((r) => setPendientesFirma(r.por_atender_gestor ?? r.pendientes_total ?? 0)).catch(() => {});
   }, []);
 
   const reloadAll = useCallback(() => {

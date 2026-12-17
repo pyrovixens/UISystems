@@ -110,9 +110,9 @@ if (isPostgres) {
   pgPool = new pg.Pool({
     connectionString: DATABASE_URL,
     ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: false },
-    max: Number(process.env.DB_POOL_MAX) || (process.env.VERCEL ? 3 : 10),
-    idleTimeoutMillis: 15000,
-    connectionTimeoutMillis: 10000,
+    max: Number(process.env.DB_POOL_MAX) || (process.env.VERCEL ? 5 : 10),
+    idleTimeoutMillis: 20000,
+    connectionTimeoutMillis: 12000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10000,
   });

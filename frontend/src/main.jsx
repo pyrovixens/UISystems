@@ -275,7 +275,7 @@ function Layout() {
     const loadRevs = (silent = false) => api('/revisiones/resumen', { silent }).then((r) => setRevPend(r.activas || 0)).catch(() => { });
     const loadEntregas = (silent = false) => api('/entregas-epp/resumen', { silent }).then((r) => {
       setEntregasMiasPend(r.pendientes_mias || 0);
-      setEntregasTotalPend(r.pendientes_total || 0);
+      setEntregasTotalPend(r.por_atender_gestor ?? r.pendientes_total ?? 0);
     }).catch(() => { });
     const loadNotifs = (silent = false) => api('/notificaciones', { silent }).then((res) => {
       const topId = res?.items?.[0]?.id || 0;

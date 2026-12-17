@@ -2429,3 +2429,27 @@ tr.row-selected td { background: var(--accent-soft) !important; }
   gap: 0.6rem;
   flex-wrap: wrap;
 }
+
+.pdf-preview-wrap {
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel-2);
+  margin-bottom: 12px;
+}
+.pdf-preview-frame {
+  display: block;
+  width: 100%;
+  height: min(64vh, 620px);
+  border: 0;
+  background: #ffffff;
+}
+button.stat {
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.stat.active-filter {
+  border-color: var(--rojo);
+  box-shadow: 0 0 0 1px var(--rojo);
+}

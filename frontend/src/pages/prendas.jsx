@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, SearchSelect, useModalClose, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
+import { FichasPersonalTab } from './entregasEpp.jsx';
 
 function ModalCancelBtn({ label = 'Cancelar' }) {
   const close = useModalClose();
@@ -1433,7 +1434,7 @@ export function Personal() {
 export function PersonalFicha() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const { toast, confirm } = useUi();
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
@@ -1449,8 +1450,10 @@ export function PersonalFicha() {
   if (!data) return <p>Cargando ficha…</p>;
 
   const { persona: p, vestimenta, dotaciones } = data;
+  const puedeVerFichasEntrega = Boolean(user?.acceso_global || (user?.personal_id && Number(user.personal_id) === Number(p.id)));
   const availableTabs = [
     vestimenta !== null && { id: 'vestimenta', label: `Vestimenta asignada (${vestimenta.length})` },
+    puedeVerFichasEntrega && { id: 'fichas_entrega', label: 'Fichas de Entrega (PDF)' },
     dotaciones !== null && { id: 'dotaciones', label: `Dotaciones (${dotaciones.length})` },
   ].filter(Boolean);
 
@@ -1576,6 +1579,10 @@ export function PersonalFicha() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {activeTab === 'fichas_entrega' && puedeVerFichasEntrega && (
+        <FichasPersonalTab personalId={p.id} />
       )}
 
       {activeTab === 'dotaciones' && dotaciones && (

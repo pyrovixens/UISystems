@@ -279,14 +279,14 @@ test('flujo completo', async (t) => {
   // Protocolos de seguridad: policy pública, revocación de sesión en logout, timeout por inactividad y bloqueo por intentos fallidos
   const pol = await call('/auth/policy');
   assert.equal(pol.status, 200);
-  assert.equal(pol.data.idle_timeout_minutes, 15);
+  assert.equal(pol.data.idle_timeout_minutes, 60);
 
   // Logout revoca el token en el servidor inmediatamente
   assert.equal((await call('/auth/logout', { method: 'POST', token: lt })).status, 200);
   assert.equal((await call('/unidades', { token: lt })).status, 401);
 
-  // Inactividad prolongada invalida la sesión en servidor
-  await db.run('UPDATE sesiones SET ultima_actividad = ? WHERE usuario_id = (SELECT id FROM usuarios WHERE username = ?)', Date.now() - 20 * 60 * 1000, 'brig1');
+  // Inactividad prolongada invalida la sesión en servidor (> 60 min)
+  await db.run('UPDATE sesiones SET ultima_actividad = ? WHERE usuario_id = (SELECT id FROM usuarios WHERE username = ?)', Date.now() - 65 * 60 * 1000, 'brig1');
   const idleRes = await call('/unidades', { token: bt });
   assert.equal(idleRes.status, 401);
   assert.equal(idleRes.data.code, 'IDLE_TIMEOUT');
@@ -780,10 +780,14 @@ test('flujo completo', async (t) => {
     body: { firma_nombre: 'Otro', firma_rut: '99.999.999-9', firma_imagen: fakePng },
   })).status, 400);
 
-  // PDF firmado accesible por el propio usuario (aun sin permiso reportes) y por Supervisor/ADC/Admin
-  const pdfA = await call(`/entregas-epp/${fichaEntA.id}/pdf`, { token: loginA.token });
-  assert.equal(pdfA.status, 200);
-  assert.equal(Buffer.from(pdfA.data).subarray(0, 4).toString(), '%PDF');
+  // PDF firmado accesible por el propio usuario (aun sin permiso reportes) y por Supervisor/ADC/Admin para chequeo y respaldo
+  for (const tk of [loginA.token, freshToken, st, adcLogin.token]) {
+    const pdfCheck = await call(`/entregas-epp/${fichaEntA.id}/pdf`, { token: tk });
+    assert.equal(pdfCheck.status, 200);
+    assert.equal(Buffer.from(pdfCheck.data).subarray(0, 4).toString(), '%PDF');
+  }
+  const resumenSup = (await call('/entregas-epp/resumen', { token: st })).data;
+  assert.ok(resumenSup.firmadas_por_validar >= 1);
 
   // Supervisor, ADC y Admin ven el historial completo (tanto fichaEntA como fichaEntB)
   for (const tk of [freshToken, st, adcLogin.token]) {
