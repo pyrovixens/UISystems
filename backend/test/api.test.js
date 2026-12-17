@@ -569,4 +569,125 @@ test('flujo completo', async (t) => {
   assert.equal(reLogin.status, 200);
   assert.equal(await db.get('SELECT jti FROM sesiones WHERE jti = ?', 'expired-jti-test'), undefined);
   assert.equal(await db.get('SELECT jti FROM sesiones WHERE jti = ?', 'revoked-jti-test'), undefined);
+
+  // ---------- Inventario EPP (exclusivo Administrador, Supervisor y ADC) ----------
+  const freshToken = reLogin.data.token;
+
+  // Acceso permitido para Administrador y Supervisor; bloqueado para Líder de Postura y Brigadista
+  assert.equal((await call('/inventario-epp', { token: freshToken })).status, 200);
+  assert.equal((await call('/inventario-epp', { token: st })).status, 200);
+  assert.equal((await call('/inventario-epp', { token: lidT })).status, 403);
+  assert.equal((await call('/inventario-epp', { token: c1Token })).status, 403);
+  assert.equal((await call('/inventario-epp', { token: brigC1Token })).status, 403);
+  assert.equal((await call('/pdf/inventario-epp', { token: lidT })).status, 403);
+
+  // Habilitar permiso inventario_epp al rol ADC -> ADC sí tiene acceso
+  const rAdcUpd = await call(`/roles/${rAdc.data.id}`, {
+    method: 'PUT', token: freshToken,
+    body: {
+      permisos: {
+        cuarteles: { leer: true }, unidades: { leer: true }, inventario: { leer: true },
+        implementos: { leer: true, escribir: true }, reportes: { leer: true },
+        inventario_epp: { leer: true, escribir: true, modificar: true, borrar: false },
+      },
+    },
+  });
+  assert.equal(rAdcUpd.status, 200);
+  assert.equal((await call('/inventario-epp', { token: adcLogin.token })).status, 200);
+
+  // Crear línea de stock en Bodega EPP, probar duplicado y movimientos (ingreso / baja)
+  const prendasAll = (await call('/prendas', { token: freshToken })).data;
+  const prCasco = prendasAll.find((p) => p.nombre === 'Casco');
+  assert.ok(prCasco);
+
+  const eppNew = await call('/inventario-epp', {
+    method: 'POST', token: freshToken,
+    body: { prenda_id: prCasco.id, talla: 'MSA F1XF Pro', stock_bodega: 10, stock_minimo: 3, ubicacion: 'Bodega Central · Estante C1' },
+  });
+  assert.equal(eppNew.status, 201);
+  // Duplicado prenda+modelo rechazado (409)
+  assert.equal((await call('/inventario-epp', { method: 'POST', token: freshToken, body: { prenda_id: prCasco.id, talla: 'MSA F1XF Pro', stock_bodega: 2 } })).status, 409);
+
+  // Ingreso (+5 -> 15), baja excesiva (400), baja válida (-2 -> 13)
+  const movIng = await call(`/inventario-epp/${eppNew.data.id}/movimiento`, {
+    method: 'POST', token: st,
+    body: { tipo: 'ingreso', cantidad: 5, motivo: 'Compra reposición' },
+  });
+  assert.equal(movIng.status, 201);
+  assert.equal(movIng.data.stock_nuevo, 15);
+  assert.equal((await call(`/inventario-epp/${eppNew.data.id}/movimiento`, { method: 'POST', token: st, body: { tipo: 'baja', cantidad: 99 } })).status, 400);
+  const movBaja = await call(`/inventario-epp/${eppNew.data.id}/movimiento`, {
+    method: 'POST', token: st,
+    body: { tipo: 'baja', cantidad: 2, motivo: 'Cascos vencidos' },
+  });
+  assert.equal(movBaja.status, 201);
+  assert.equal(movBaja.data.stock_nuevo, 13);
+
+  // Entregar EPP al personal guarda `modelo` (y `talla = null`), descuenta de Bodega EPP y refleja en ficha y kardex
+  const entEpp = await call('/vestimenta/masiva', {
+    method: 'POST', token: freshToken,
+    body: {
+      prenda_id: prCasco.id,
+      modelo: 'MSA F1XF Pro',
+      estado: 'nuevo',
+      entregas: [
+        { personal_id: persA.id, cantidad: 2 },
+        { personal_id: persB.id, cantidad: 1 },
+      ],
+    },
+  });
+  assert.equal(entEpp.status, 201);
+
+  const fichaEppA = (await call(`/personal/${persA.id}/ficha`, { token: freshToken })).data;
+  const cascoEntA = fichaEppA.vestimenta.find((v) => v.id === entEpp.data.ids[0]);
+  assert.ok(cascoEntA);
+  assert.equal(cascoEntA.modelo, 'MSA F1XF Pro');
+  assert.equal(cascoEntA.talla, null);
+
+  const eppSnap = (await call('/inventario-epp', { token: adcLogin.token })).data;
+  const cascoPro = eppSnap.items.find((x) => x.id === eppNew.data.id);
+  assert.ok(cascoPro);
+  assert.equal(cascoPro.stock_bodega, 10);
+  assert.equal(cascoPro.entregado_personal, 3);
+  assert.equal(cascoPro.total_general, 13);
+  assert.equal(cascoPro.personas_count, 2);
+
+  // No permite eliminar ítem EPP que tiene unidades entregadas al personal
+  assert.equal((await call(`/inventario-epp/${eppNew.data.id}`, { method: 'DELETE', token: freshToken })).status, 400);
+
+  // Listado de entregas al personal y kardex de movimientos
+  const eppEntregas = (await call(`/inventario-epp/entregas?prenda_id=${prCasco.id}&talla=${encodeURIComponent('MSA F1XF Pro')}`, { token: st })).data;
+  assert.equal(eppEntregas.length, 2);
+  assert.equal(eppEntregas[0].modelo, 'MSA F1XF Pro');
+  assert.equal(eppEntregas[0].talla, null);
+  const eppMovs = (await call(`/inventario-epp/movimientos?prenda_id=${prCasco.id}`, { token: st })).data;
+  assert.ok(eppMovs.some((m) => m.tipo === 'entrega' && m.cantidad === -2));
+
+  // Cuadratura física EPP con diferencia (-2) aplicando ajuste automático
+  const cuadEpp = await call('/inventario-epp/cuadraturas', {
+    method: 'POST', token: st,
+    body: {
+      observaciones: 'Cuadratura mensual bodega EPP',
+      aplicar_ajuste: true,
+      detalles: [{ inventario_epp_id: eppNew.data.id, stock_contado: 8, observacion: '2 unidades en revisión externa' }],
+    },
+  });
+  assert.equal(cuadEpp.status, 201);
+  assert.equal(cuadEpp.data.resultado, 'con_diferencias');
+  assert.equal(cuadEpp.data.items_con_diferencia, 1);
+  assert.equal(cuadEpp.data.total_bodega_contado, 8);
+  assert.equal(cuadEpp.data.total_entregado_personal, 3);
+
+  const eppAfterCuad = (await call('/inventario-epp', { token: st })).data.items.find((x) => x.id === eppNew.data.id);
+  assert.equal(eppAfterCuad.stock_bodega, 8);
+  const cuadDet = (await call(`/inventario-epp/cuadraturas/${cuadEpp.data.id}`, { token: st })).data;
+  assert.equal(cuadDet.detalles.length, 1);
+  assert.equal(cuadDet.detalles[0].diferencia, -2);
+
+  // PDFs de Inventario EPP y Acta de Cuadratura EPP
+  for (const p of ['/pdf/inventario-epp', `/pdf/cuadratura-epp/${cuadEpp.data.id}`]) {
+    const resPdf = await call(p, { token: st });
+    assert.equal(resPdf.status, 200, p);
+    assert.equal(Buffer.from(resPdf.data).subarray(0, 4).toString(), '%PDF', p);
+  }
 });

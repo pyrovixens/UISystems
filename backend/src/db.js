@@ -12,7 +12,7 @@ export const dialect = isPostgres ? 'postgres' : 'sqlite';
 // Módulos sobre los que se aplican permisos (leer/escribir/modificar/borrar)
 export const MODULOS = [
   'usuarios', 'roles', 'cuarteles', 'unidades', 'implementos', 'inventario',
-  'personal', 'dotaciones', 'prendas', 'vestimenta', 'chequeos', 'fallas',
+  'inventario_epp', 'personal', 'dotaciones', 'prendas', 'vestimenta', 'chequeos', 'fallas',
   'revisiones', 'reglas', 'reportes', 'auditoria',
 ];
 
@@ -305,7 +305,7 @@ CREATE TABLE IF NOT EXISTS vestimenta (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   personal_id INTEGER NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
   prenda_id INTEGER NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
-  talla TEXT, cantidad INTEGER DEFAULT 1, fecha_entrega TEXT, fecha_vencimiento TEXT,
+  talla TEXT, modelo TEXT, cantidad INTEGER DEFAULT 1, fecha_entrega TEXT, fecha_vencimiento TEXT,
   estado TEXT DEFAULT 'bueno'
 );
 CREATE TABLE IF NOT EXISTS chequeos (
@@ -396,6 +396,58 @@ CREATE TABLE IF NOT EXISTS sesiones (
   ultima_actividad INTEGER NOT NULL,
   revocada INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS inventario_epp (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prenda_id INTEGER NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT NOT NULL DEFAULT '',
+  stock_bodega INTEGER NOT NULL DEFAULT 0 CHECK (stock_bodega >= 0),
+  stock_minimo INTEGER NOT NULL DEFAULT 0 CHECK (stock_minimo >= 0),
+  ubicacion TEXT,
+  observaciones TEXT,
+  actualizado TEXT,
+  UNIQUE(prenda_id, talla)
+);
+CREATE TABLE IF NOT EXISTS epp_movimientos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  inventario_epp_id INTEGER REFERENCES inventario_epp(id) ON DELETE SET NULL,
+  prenda_id INTEGER NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT NOT NULL DEFAULT '',
+  tipo TEXT NOT NULL,
+  cantidad INTEGER NOT NULL,
+  stock_anterior INTEGER NOT NULL DEFAULT 0,
+  stock_nuevo INTEGER NOT NULL DEFAULT 0,
+  personal_id INTEGER REFERENCES personal(id) ON DELETE SET NULL,
+  vestimenta_id INTEGER REFERENCES vestimenta(id) ON DELETE SET NULL,
+  usuario_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  motivo TEXT,
+  fecha TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS epp_cuadraturas (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  usuario_id INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha TEXT NOT NULL,
+  resultado TEXT DEFAULT 'conforme',
+  total_items INTEGER DEFAULT 0,
+  items_con_diferencia INTEGER DEFAULT 0,
+  total_bodega_esperado INTEGER DEFAULT 0,
+  total_bodega_contado INTEGER DEFAULT 0,
+  total_entregado_personal INTEGER DEFAULT 0,
+  observaciones TEXT
+);
+CREATE TABLE IF NOT EXISTS epp_cuadratura_detalle (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cuadratura_id INTEGER NOT NULL REFERENCES epp_cuadraturas(id) ON DELETE CASCADE,
+  inventario_epp_id INTEGER REFERENCES inventario_epp(id) ON DELETE SET NULL,
+  prenda_id INTEGER REFERENCES prendas(id) ON DELETE SET NULL,
+  prenda TEXT NOT NULL,
+  tipo_linea TEXT,
+  talla TEXT NOT NULL DEFAULT '',
+  stock_esperado INTEGER NOT NULL DEFAULT 0,
+  stock_contado INTEGER NOT NULL DEFAULT 0,
+  diferencia INTEGER NOT NULL DEFAULT 0,
+  entregado_personal INTEGER NOT NULL DEFAULT 0,
+  observacion TEXT
+);
 `;
 
 let initPromise = null;
@@ -418,6 +470,11 @@ async function runInitDb() {
       await db.get('SELECT estado_faena, clave, cuartel_id FROM dotaciones LIMIT 1');
       await db.get('SELECT sublinea, marca, modelo FROM prendas LIMIT 1');
       await db.get('SELECT id FROM prenda_tipos LIMIT 1');
+      await db.get('SELECT modelo FROM vestimenta LIMIT 1');
+      await db.get('SELECT id FROM inventario_epp LIMIT 1');
+      await db.get('SELECT id FROM epp_movimientos LIMIT 1');
+      await db.get('SELECT id FROM epp_cuadraturas LIMIT 1');
+      await db.get('SELECT id FROM epp_cuadratura_detalle LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -437,6 +494,7 @@ async function runInitDb() {
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS sublinea TEXT;');
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS marca TEXT;');
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS modelo TEXT;');
+      await db.exec('ALTER TABLE vestimenta ADD COLUMN IF NOT EXISTS modelo TEXT;');
       await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
       await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
@@ -468,6 +526,7 @@ async function runInitDb() {
     addCol('prendas', 'sublinea', 'TEXT');
     addCol('prendas', 'marca', 'TEXT');
     addCol('prendas', 'modelo', 'TEXT');
+    addCol('vestimenta', 'modelo', 'TEXT');
     if (addedGlobal) {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
     }
@@ -511,8 +570,8 @@ async function runInitDb() {
     }
   }
 
-  // Migración idempotente: asegura permisos del módulo `revisiones` en bases ya inicializadas
-  const roles = await db.all('SELECT id, sistema FROM roles');
+  // Migración idempotente: asegura permisos de `revisiones` e `inventario_epp` en bases ya inicializadas
+  const roles = await db.all('SELECT id, sistema, acceso_global FROM roles');
   for (const r of roles) {
     const exists = await db.get("SELECT 1 AS ok FROM permisos WHERE rol_id = ? AND modulo = 'revisiones'", r.id);
     if (!exists) {
@@ -526,6 +585,14 @@ async function runInitDb() {
           await db.run("INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?, 'revisiones', 0, 0, 0, 0)", r.id);
         }
       }
+    }
+    const existsEpp = await db.get("SELECT 1 AS ok FROM permisos WHERE rol_id = ? AND modulo = 'inventario_epp'", r.id);
+    if (!existsEpp) {
+      const esGlobal = !!(r.sistema || r.acceso_global);
+      await db.run(
+        "INSERT INTO permisos (rol_id, modulo, leer, escribir, modificar, borrar) VALUES (?, 'inventario_epp', ?, ?, ?, ?)",
+        r.id, esGlobal ? 1 : 0, esGlobal ? 1 : 0, esGlobal ? 1 : 0, esGlobal ? 1 : 0,
+      );
     }
   }
 }

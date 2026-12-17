@@ -13,6 +13,17 @@ import { useAuth } from '../auth.jsx';
 const ESTADOS_ITEM = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'];
 const nombrePersona = (r) => `${r.nombre || ''} ${r.apellido || ''}`.trim();
 const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+export const isPrendaEpp = (tipo) => normText(tipo) === 'epp';
+
+function renderTallaOModelo(v) {
+  if (isPrendaEpp(v.prenda_tipo || v.linea)) {
+    const mod = v.modelo || v.prenda_modelo;
+    return mod
+      ? <span><span className="muted" style={{ fontSize: '0.73rem' }}>Mod. </span>{mod}</span>
+      : <span className="muted">-</span>;
+  }
+  return v.talla || <span className="muted">-</span>;
+}
 
 const todayIso = () => {
   const d = new Date();
@@ -597,7 +608,7 @@ function PrendaFormModal({ initial, lineas, onSave, onClose, onManageTipos, canM
 }
 
 // ===================== Modal Entrega Múltiple (Unitaria por Ficha) =====================
-export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = [], onClose, onDone }) {
+export function EntregaMasivaModal({ initialPrendaId = '', initialTalla = '', initialPersonalIds = [], onClose, onDone }) {
   const { toast } = useUi();
   const [prendas, setPrendas] = useState([]);
   const [lineas, setLineas] = useState([]);
@@ -606,7 +617,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
 
   const [lineaFiltro, setLineaFiltro] = useState('');
   const [prendaId, setPrendaId] = useState(initialPrendaId ? String(initialPrendaId) : '');
-  const [tallaDefault, setTallaDefault] = useState('');
+  const [tallaDefault, setTallaDefault] = useState(initialTalla || '');
   const [cantidad, setCantidad] = useState('1');
   const [fechaEntrega, setFechaEntrega] = useState(todayIso);
   const [fechaVenc, setFechaVenc] = useState('');
@@ -635,6 +646,23 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
     () => prendas.find((p) => String(p.id) === String(prendaId)) || null,
     [prendas, prendaId],
   );
+  const esEpp = isPrendaEpp(prendaSel?.tipo);
+
+  // Al cambiar prenda a un EPP con modelo en catálogo, sugiere ese modelo automáticamente
+  const onSelectPrenda = (v) => {
+    const nextPrenda = prendas.find((p) => String(p.id) === String(v)) || null;
+    const prevWasEpp = isPrendaEpp(prendaSel?.tipo);
+    const nextIsEpp = isPrendaEpp(nextPrenda?.tipo);
+    setPrendaId(v);
+    setVencTouched(false);
+    if (nextIsEpp) {
+      setTallaDefault(nextPrenda?.modelo || '');
+      setTallaPorPersona({});
+    } else if (prevWasEpp) {
+      setTallaDefault('');
+      setTallaPorPersona({});
+    }
+  };
 
   // Calcula fecha de vencimiento sugerida según vida útil de la prenda (o marca "No aplica" si no tiene vida útil)
   useEffect(() => {
@@ -713,9 +741,10 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
           return setErr('Todas las cantidades individuales deben ser números enteros mayores o iguales a 1.');
         }
       }
+      const indivVal = (tallaPorPersona[pid] || '').trim() || tallaDefault.trim() || null;
       entregas.push({
         personal_id: pid,
-        talla: (tallaPorPersona[pid] || '').trim() || tallaDefault.trim() || null,
+        ...(esEpp ? { talla: null, modelo: indivVal } : { talla: indivVal, modelo: null }),
         cantidad: cantIndiv,
       });
     }
@@ -725,7 +754,9 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
         method: 'POST',
         body: {
           prenda_id: Number(prendaId),
-          talla: tallaDefault.trim() || null,
+          ...(esEpp
+            ? { talla: null, modelo: tallaDefault.trim() || null }
+            : { talla: tallaDefault.trim() || null, modelo: null }),
           cantidad: cantDef,
           fecha_entrega: fechaEntrega || null,
           fecha_vencimiento: noAplicaVenc ? null : (fechaVenc || null),
@@ -751,7 +782,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
       <form onSubmit={(e) => submit(e, closeModal)}>
         {err && <div className="error">{err}</div>}
         <div className="info-banner" style={{ fontSize: '0.8rem', marginBottom: 10 }}>
-          Se creará <b>un registro individual (unitario)</b> en la ficha de vestimenta de cada persona seleccionada. Puedes definir una talla general o ajustarla por persona.
+          Se creará <b>un registro individual (unitario)</b> en la ficha de vestimenta de cada persona seleccionada. Puedes definir {esEpp ? 'un modelo general o ajustarlo por persona' : 'una talla general o ajustarla por persona'}.
         </div>
 
         <div className="form-grid">
@@ -777,17 +808,17 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
             <SearchSelect
               options={prendaOpts}
               value={prendaId}
-              onChange={(v) => { setPrendaId(v); setVencTouched(false); }}
+              onChange={onSelectPrenda}
               placeholder="Buscar prenda del catálogo…"
               emptyLabel="— Seleccionar prenda —"
               required
             />
           </div>
           <div>
-            <label>Talla por defecto</label>
+            <label>{esEpp ? 'Modelo por defecto' : 'Talla por defecto'}</label>
             <input
               value={tallaDefault}
-              placeholder="Ej: L, 42, U (opcional)"
+              placeholder={esEpp ? 'Ej: Gallet F1XF, 3M SecureFit… (opcional)' : 'Ej: L, 42, U (opcional)'}
               onChange={(e) => setTallaDefault(e.target.value)}
             />
           </div>
@@ -897,8 +928,10 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialPersonalIds = 
                       <input
                         type="text"
                         className="bulk-pers-talla-in"
-                        aria-label={`Talla para ${nombrePersona(p)}`}
-                        placeholder={tallaDefault ? `Talla (${tallaDefault})` : 'Talla indiv.'}
+                        aria-label={`${esEpp ? 'Modelo' : 'Talla'} para ${nombrePersona(p)}`}
+                        placeholder={esEpp
+                          ? (tallaDefault ? `Modelo (${tallaDefault})` : 'Modelo indiv.')
+                          : (tallaDefault ? `Talla (${tallaDefault})` : 'Talla indiv.')}
                         value={tallaPorPersona[p.id] || ''}
                         onChange={(e) => setTallaPorPersona((prev) => ({ ...prev, [p.id]: e.target.value }))}
                       />
@@ -1411,23 +1444,6 @@ export function PersonalFicha() {
     } catch (e) { toast.error(e.message); }
   };
 
-  const vestFields = [
-    {
-      name: 'prenda_id',
-      label: 'Prenda',
-      required: true,
-      optionsFrom: {
-        resource: 'prendas',
-        label: formatPrendaOption,
-      },
-    },
-    { name: 'talla', label: 'Talla' },
-    { name: 'cantidad', label: 'Cantidad', type: 'number' },
-    { name: 'fecha_entrega', label: 'Fecha entrega', type: 'date' },
-    { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date', allowNoAplica: true },
-    { name: 'estado', label: 'Estado', type: 'select', options: ESTADOS_ITEM },
-  ];
-
   return (
     <>
       <div style={{ marginBottom: 10 }}>
@@ -1484,7 +1500,7 @@ export function PersonalFicha() {
               <tr>
                 <th>Prenda</th>
                 <th>Línea</th>
-                <th>Talla</th>
+                <th>Talla / Modelo</th>
                 <th>Cant.</th>
                 <th>Entrega</th>
                 <th>Vence</th>
@@ -1493,18 +1509,21 @@ export function PersonalFicha() {
               </tr>
             </thead>
             <tbody>
-              {vestimenta.map((v) => (
+              {vestimenta.map((v) => {
+                const esEpp = isPrendaEpp(v.prenda_tipo);
+                const sub = esEpp
+                  ? (v.prenda_marca || '')
+                  : [v.prenda_marca, v.prenda_modelo].filter(Boolean).join(' · ');
+                return (
                 <tr key={v.id}>
                   <td data-label="Prenda">
                     <div>
                       <b>{v.prenda}</b>
-                      {(v.prenda_marca || v.prenda_modelo) && (
-                        <div className="muted" style={{ fontSize: '0.76rem' }}>{[v.prenda_marca, v.prenda_modelo].filter(Boolean).join(' · ')}</div>
-                      )}
+                      {sub && <div className="muted" style={{ fontSize: '0.76rem' }}>{sub}</div>}
                     </div>
                   </td>
                   <td data-label="Línea">{v.prenda_tipo ? <span className="badge">{v.prenda_tipo}</span> : <span className="muted">-</span>}</td>
-                  <td data-label="Talla">{v.talla || '-'}</td>
+                  <td data-label={esEpp ? 'Modelo' : 'Talla'}>{renderTallaOModelo(v)}</td>
                   <td data-label="Cant.">{v.cantidad ?? 1}</td>
                   <td data-label="Entrega">{v.fecha_entrega || '-'}</td>
                   <td data-label="Vence">{v.fecha_vencimiento || <span className="muted">No aplica</span>}</td>
@@ -1516,7 +1535,8 @@ export function PersonalFicha() {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {!vestimenta.length && <tr><td colSpan={8} className="empty-cell muted">Sin prendas asignadas en esta ficha.</td></tr>}
             </tbody>
           </table>
@@ -1558,15 +1578,214 @@ export function PersonalFicha() {
       )}
 
       {editVest && (
-        <FormModal
+        <VestimentaFormModal
           title={editVest.id ? `Editar vestimenta · ${nombrePersona(p)}` : `Asignar prenda a ${nombrePersona(p)}`}
-          fields={vestFields}
           initial={editVest}
+          showPersonal={false}
           onSave={saveVest}
           onClose={() => setEditVest(null)}
         />
       )}
     </>
+  );
+}
+
+// ===================== Modal Individual de Vestimenta (Talla vs Modelo en EPP) =====================
+function VestimentaFormModal({ title, initial, showPersonal = true, personalOpts = [], onSave, onClose }) {
+  const [prendas, setPrendas] = useState([]);
+  const [data, setData] = useState(() => ({
+    personal_id: initial?.personal_id ? String(initial.personal_id) : '',
+    prenda_id: initial?.prenda_id ? String(initial.prenda_id) : '',
+    talla: initial?.talla ?? '',
+    modelo: initial?.modelo ?? '',
+    cantidad: initial?.cantidad != null ? String(initial.cantidad) : '1',
+    fecha_entrega: initial?.fecha_entrega ?? todayIso(),
+    fecha_vencimiento: initial?.fecha_vencimiento ?? '',
+    estado: initial?.estado ?? 'nuevo',
+  }));
+  const [noAplicaVenc, setNoAplicaVenc] = useState(() => Boolean(initial?.id && !initial?.fecha_vencimiento));
+  const [vencTouched, setVencTouched] = useState(() => Boolean(initial?.id));
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api('/prendas').then(setPrendas).catch(() => {});
+  }, []);
+
+  const prendaSel = useMemo(
+    () => prendas.find((p) => String(p.id) === String(data.prenda_id)) || null,
+    [prendas, data.prenda_id],
+  );
+  const esEpp = isPrendaEpp(prendaSel?.tipo || initial?.prenda_tipo);
+
+  const prendaOpts = useMemo(
+    () => prendas.map((p) => ({ value: String(p.id), label: formatPrendaOption(p) })),
+    [prendas],
+  );
+
+  useEffect(() => {
+    if (vencTouched || !prendaSel) return;
+    if (prendaSel.vida_util_meses && data.fecha_entrega) {
+      setNoAplicaVenc(false);
+      setData((d) => ({ ...d, fecha_vencimiento: addMonthsIso(d.fecha_entrega, prendaSel.vida_util_meses) }));
+    } else if (!prendaSel.vida_util_meses) {
+      setNoAplicaVenc(true);
+      setData((d) => ({ ...d, fecha_vencimiento: '' }));
+    }
+  }, [prendaSel, data.fecha_entrega, vencTouched]);
+
+  const onChangePrenda = (v) => {
+    const nextPr = prendas.find((p) => String(p.id) === String(v)) || null;
+    const nextIsEpp = isPrendaEpp(nextPr?.tipo);
+    setVencTouched(false);
+    setData((d) => ({
+      ...d,
+      prenda_id: v,
+      ...(nextIsEpp
+        ? { talla: '', modelo: nextPr?.modelo || '' }
+        : { modelo: '' }),
+    }));
+  };
+
+  const submit = async (e, closeModal) => {
+    e.preventDefault();
+    if (showPersonal && !data.personal_id) return setErr('Seleccione el personal destinatario.');
+    if (!data.prenda_id) return setErr('Seleccione una prenda del catálogo.');
+    const cant = data.cantidad === '' ? NaN : Number(data.cantidad);
+    if (!Number.isInteger(cant) || cant < 1) return setErr('Ingrese una cantidad válida (mínimo 1).');
+
+    setSaving(true); setErr('');
+    try {
+      await onSave({
+        ...(showPersonal ? { personal_id: Number(data.personal_id) } : {}),
+        prenda_id: Number(data.prenda_id),
+        talla: esEpp ? null : (String(data.talla || '').trim() || null),
+        modelo: esEpp ? (String(data.modelo || '').trim() || prendaSel?.modelo || null) : null,
+        cantidad: cant,
+        fecha_entrega: data.fecha_entrega || null,
+        fecha_vencimiento: noAplicaVenc ? null : (data.fecha_vencimiento || null),
+        estado: data.estado || 'nuevo',
+      });
+      closeModal();
+    } catch (ex) {
+      setErr(ex.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title={title} onClose={onClose}>
+      {(closeModal) => (
+        <form onSubmit={(e) => submit(e, closeModal)}>
+          {err && <div className="error">{err}</div>}
+          <div className="form-grid">
+            {showPersonal && (
+              <div>
+                <label>Personal *</label>
+                <SearchSelect
+                  options={personalOpts}
+                  value={data.personal_id}
+                  onChange={(v) => setData((d) => ({ ...d, personal_id: v }))}
+                  placeholder="Buscar personal…"
+                  emptyLabel="— Seleccionar personal —"
+                  required
+                />
+              </div>
+            )}
+            <div>
+              <label>Prenda *</label>
+              <SearchSelect
+                options={prendaOpts}
+                value={data.prenda_id}
+                onChange={onChangePrenda}
+                placeholder="Buscar prenda del catálogo…"
+                emptyLabel="— Seleccionar prenda —"
+                required
+              />
+            </div>
+            {esEpp ? (
+              <div>
+                <label>Modelo</label>
+                <input
+                  value={data.modelo}
+                  placeholder="Ej: Gallet F1XF, 3M SecureFit…"
+                  onChange={(e) => setData((d) => ({ ...d, modelo: e.target.value }))}
+                />
+              </div>
+            ) : (
+              <div>
+                <label>Talla</label>
+                <input
+                  value={data.talla}
+                  placeholder="Ej: M, L, 42, U…"
+                  onChange={(e) => setData((d) => ({ ...d, talla: e.target.value }))}
+                />
+              </div>
+            )}
+            <div>
+              <label>Cantidad</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                inputMode="numeric"
+                value={data.cantidad}
+                onChange={(e) => setData((d) => ({ ...d, cantidad: e.target.value }))}
+              />
+            </div>
+            <div>
+              <label>Fecha entrega</label>
+              <input
+                type="date"
+                value={data.fecha_entrega}
+                onChange={(e) => setData((d) => ({ ...d, fecha_entrega: e.target.value }))}
+              />
+            </div>
+            <div>
+              <div className="field-label-row">
+                <label>Fecha vencimiento</label>
+                <label className="field-na-chk">
+                  <input
+                    type="checkbox"
+                    checked={noAplicaVenc}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setVencTouched(true);
+                      setNoAplicaVenc(checked);
+                      if (checked) setData((d) => ({ ...d, fecha_vencimiento: '' }));
+                      else if (prendaSel?.vida_util_meses && data.fecha_entrega) {
+                        setData((d) => ({ ...d, fecha_vencimiento: addMonthsIso(d.fecha_entrega, prendaSel.vida_util_meses) }));
+                      }
+                    }}
+                  />
+                  <span>No aplica</span>
+                </label>
+              </div>
+              {noAplicaVenc ? (
+                <input type="text" value="No aplica" disabled className="input-na" aria-label="Fecha de vencimiento: No aplica" />
+              ) : (
+                <input
+                  type="date"
+                  value={data.fecha_vencimiento}
+                  onChange={(e) => { setVencTouched(true); setData((d) => ({ ...d, fecha_vencimiento: e.target.value })); }}
+                />
+              )}
+            </div>
+            <div>
+              <label>Estado</label>
+              <select value={data.estado} onChange={(e) => setData((d) => ({ ...d, estado: e.target.value }))}>
+                {ESTADOS_ITEM.map((s) => <option key={s} value={s}>{formatLabel(s)}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="foot">
+            <ModalCancelBtn />
+            <button className="btn primary" disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
+          </div>
+        </form>
+      )}
+    </Modal>
   );
 }
 
@@ -1632,26 +1851,8 @@ export function Vestimenta() {
   const filtered = useMemo(() => {
     if (!q.trim()) return rows;
     const qn = normText(q);
-    return rows.filter((r) => normText(`${r.persona || ''} ${r.prenda || ''} ${r.prenda_tipo || ''} ${r.prenda_sublinea || ''} ${r.prenda_marca || ''} ${r.prenda_modelo || ''} ${r.talla || ''} ${r.cuartel || ''}`).includes(qn));
+    return rows.filter((r) => normText(`${r.persona || ''} ${r.prenda || ''} ${r.prenda_tipo || ''} ${r.prenda_sublinea || ''} ${r.prenda_marca || ''} ${r.prenda_modelo || ''} ${r.modelo || ''} ${r.talla || ''} ${r.cuartel || ''}`).includes(qn));
   }, [rows, q]);
-
-  const fields = [
-    { name: 'personal_id', label: 'Personal', required: true, optionsFrom: { resource: 'personal', label: nombrePersona } },
-    {
-      name: 'prenda_id',
-      label: 'Prenda',
-      required: true,
-      optionsFrom: {
-        resource: 'prendas',
-        label: formatPrendaOption,
-      },
-    },
-    { name: 'talla', label: 'Talla' },
-    { name: 'cantidad', label: 'Cantidad', type: 'number' },
-    { name: 'fecha_entrega', label: 'Fecha entrega', type: 'date' },
-    { name: 'fecha_vencimiento', label: 'Fecha vencimiento', type: 'date', allowNoAplica: true },
-    { name: 'estado', label: 'Estado', type: 'select', options: ESTADOS_ITEM },
-  ];
 
   const hasFilters = !!(q || personalId || tipo || estado);
 
@@ -1693,8 +1894,8 @@ export function Vestimenta() {
             <tr>
               <th>Personal</th>
               <th>Prenda</th>
-              <th>Línea / Sublínea</th>
-              <th>Talla</th>
+              <th>Línea</th>
+              <th>Talla / Modelo</th>
               <th>Cant.</th>
               <th>Entrega</th>
               <th>Vence</th>
@@ -1703,7 +1904,12 @@ export function Vestimenta() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((r) => (
+            {filtered.map((r) => {
+              const esEpp = isPrendaEpp(r.prenda_tipo);
+              const sub = esEpp
+                ? (r.prenda_marca || '')
+                : [r.prenda_marca, r.prenda_modelo].filter(Boolean).join(' · ');
+              return (
               <tr key={r.id}>
                 <td data-label="Personal">
                   {can('personal') ? <Link to={`/personal/${r.personal_id}`} className="link-primary">{r.persona}</Link> : r.persona}
@@ -1711,13 +1917,11 @@ export function Vestimenta() {
                 <td data-label="Prenda">
                   <div>
                     <b>{r.prenda}</b>
-                    {(r.prenda_marca || r.prenda_modelo) && (
-                      <div className="muted" style={{ fontSize: '0.76rem' }}>{[r.prenda_marca, r.prenda_modelo].filter(Boolean).join(' · ')}</div>
-                    )}
+                    {sub && <div className="muted" style={{ fontSize: '0.76rem' }}>{sub}</div>}
                   </div>
                 </td>
                 <td data-label="Línea">{r.prenda_tipo ? <span className="badge">{r.prenda_tipo}</span> : <span className="muted">-</span>}</td>
-                <td data-label="Talla">{r.talla || '-'}</td>
+                <td data-label={esEpp ? 'Modelo' : 'Talla'}>{renderTallaOModelo(r)}</td>
                 <td data-label="Cant.">{r.cantidad ?? 1}</td>
                 <td data-label="Entrega">{r.fecha_entrega || '-'}</td>
                 <td data-label="Vence">{r.fecha_vencimiento || <span className="muted">No aplica</span>}</td>
@@ -1730,17 +1934,19 @@ export function Vestimenta() {
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
             {!filtered.length && <tr><td colSpan={9} className="empty-cell muted">Sin registros de vestimenta</td></tr>}
           </tbody>
         </table>
       </div>
 
       {edit && (
-        <FormModal
+        <VestimentaFormModal
           title={edit.id ? 'Editar Vestimenta' : 'Asignar prenda individual'}
-          fields={fields}
           initial={edit}
+          showPersonal
+          personalOpts={personalOpts}
           onSave={save}
           onClose={() => setEdit(null)}
         />

@@ -437,10 +437,10 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
 .btn .ui-ico, .seg-btn .ui-ico, .view-btn .ui-ico, .quick-chip .ui-ico { opacity: 0.86; }
 .seg-btn, .view-btn, .quick-chip, .topbar-user, .caps-warn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
 .topbar-user, .caps-warn { justify-content: flex-start; }
-.b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno { background: var(--verde-bg); color: var(--verde); }
-.b-nuevo { background: var(--info-pill-bg); color: var(--info); }
-.b-con_observaciones, .b-regular, .b-media, .b-en_reparacion, .b-actualizar, .b-observado, .b-licencia { background: var(--ambar-bg); color: var(--ambar); }
-.b-fuera_de_servicio, .b-danado, .b-faltante, .b-critica, .b-abierta, .b-error, .b-pendiente { background: var(--danger-bg); color: var(--danger); }
+.b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno, .b-ingreso, .b-devolucion { background: var(--verde-bg); color: var(--verde); }
+.b-nuevo, .b-entrega { background: var(--info-pill-bg); color: var(--info); }
+.b-con_observaciones, .b-regular, .b-media, .b-en_reparacion, .b-actualizar, .b-observado, .b-licencia, .b-bajo, .b-ajuste { background: var(--ambar-bg); color: var(--ambar); }
+.b-fuera_de_servicio, .b-danado, .b-faltante, .b-critica, .b-abierta, .b-error, .b-pendiente, .b-sin_stock, .b-con_diferencias { background: var(--danger-bg); color: var(--danger); }
 .b-alta { background: var(--alta-bg); color: var(--alta); }
 .b-en_revision, .b-cuadratura, .b-chequeo, .b-ingreso_inventario, .b-ajuste_inventario, .b-importacion_inventario, .b-traslado_inventario, .b-vacaciones { background: var(--info-pill-bg); color: var(--info); }
 .b-fuera_de_faena { background: var(--panel-2); color: var(--gris); border: 1px solid var(--borde); }
@@ -2223,4 +2223,64 @@ tr.row-selected td { background: var(--accent-soft) !important; }
   table.responsive td.actions-cell .actions { justify-content: flex-start !important; }
   table.responsive td.actions-cell .actions > * { flex: 1 1 auto; }
   table.responsive td.empty-cell { display: block; text-align: center; padding: 1.25rem; }
+}
+
+
+/* ===================== Inventario EPP y Cuadratura ===================== */
+.epp-mov-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--panel-2);
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+}
+.epp-mov-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+.epp-mov-summary span { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.03em; }
+.epp-mov-summary b { font-size: 1.15rem; }
+
+.epp-cuad-scroll {
+  max-height: min(46vh, 380px);
+  overflow: auto;
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+}
+.epp-cuad-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+.epp-cuad-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel-2);
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--borde);
+  font-size: 0.73rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  text-align: left;
+}
+.epp-cuad-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--borde);
+  vertical-align: middle;
+}
+.epp-cuad-table input {
+  min-height: 2rem;
+  padding: 0.25rem 0.45rem;
+  font-size: 0.84rem;
+}
+.epp-cuad-table tr.epp-row-diff td {
+  background: var(--ambar-bg);
+}
+.epp-total-row td {
+  background: var(--panel-2);
+  border-top: 2px solid var(--borde);
 }

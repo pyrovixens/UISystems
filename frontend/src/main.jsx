@@ -10,6 +10,7 @@ import { api, notifyRevisionesChanged } from './api.js';
 import { Cuarteles, Unidades, Dotaciones, Reglas } from './pages/crud.jsx';
 import { Personal, Prendas, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
 import { Inventario, Implementos } from './pages/inventario.jsx';
+import { InventarioEpp } from './pages/epp.jsx';
 import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
 import { UnidadFicha } from './pages/ficha.jsx';
 import { Revisiones } from './pages/revisiones.jsx';
@@ -26,6 +27,7 @@ const MENU = [
   ]],
   ['inventario', 'Inventario', [
     ['/inventario', 'Inventario por Unidad', 'inventario', Inventario], ['/implementos', 'Inventario General', 'implementos', Implementos],
+    ['/inventario-epp', 'Inventario EPP', 'inventario_epp', InventarioEpp],
     ['/chequeos', 'Chequeo y Cuadratura', 'chequeos', Chequeos], ['/fallas', 'Reportes de Falla', 'fallas', Fallas],
   ]],
   ['personal', 'Personal', [
@@ -325,6 +327,7 @@ function Layout() {
 
   const visible = (mod, to) => {
     if (to === '/implementos' && user?.cuartel_restringido) return false;
+    if (to === '/inventario-epp' && !user?.acceso_global) return false;
     return !mod || can(mod, 'leer');
   };
   const hasRama = (ramaId) => !Array.isArray(user?.ramas) || user.ramas.includes(ramaId);

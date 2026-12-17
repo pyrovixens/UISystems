@@ -14,6 +14,13 @@ import {
   buildInventarioExcel, planInventarioImport, executeInventarioImport,
   buildImplementosExcel, planImplementosImport, executeImplementosImport,
 } from './excel.js';
+import {
+  mountEppRoutes,
+  isPrendaEpp,
+  syncVestimentaCreate,
+  syncVestimentaUpdate,
+  syncVestimentaDelete,
+} from './epp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k] === '' ? null : obj[k]]));
@@ -72,6 +79,11 @@ const applyCuartelScope = (name, user, where, params) => {
 };
 const assertGlobalAccess = (user, msg = 'Acceso restringido: solo roles con acceso global (Administrador, Supervisor o ADC) pueden gestionar esta sección.') => {
   if (scopeCuartel(user)) throw fail(403, msg);
+};
+const assertEppAdminAccess = (user) => {
+  if (!user?.acceso_global) {
+    throw fail(403, 'Acceso restringido: solo Administrador, Supervisor y ADC pueden acceder al Inventario EPP.');
+  }
 };
 const assertUnidadInScope = async (user, unidadId) => {
   const cid = scopeCuartel(user);
@@ -441,7 +453,12 @@ export function createApp() {
     }
     if (!byPerson.size) throw fail(400, 'Seleccione al menos una persona para asignar la prenda');
 
-    const defTalla = req.body.talla != null && String(req.body.talla).trim() !== '' ? String(req.body.talla).trim() : null;
+    const esEpp = isPrendaEpp(prenda.tipo);
+    const defTalla = !esEpp && req.body.talla != null && String(req.body.talla).trim() !== '' ? String(req.body.talla).trim() : null;
+    const rawDefMod = req.body.modelo != null && String(req.body.modelo).trim() !== '' ? String(req.body.modelo).trim() : null;
+    const defModelo = esEpp
+      ? (rawDefMod || (req.body.talla != null && String(req.body.talla).trim() !== '' ? String(req.body.talla).trim() : null) || (prenda.modelo ? String(prenda.modelo).trim() : null))
+      : rawDefMod;
     let defCantidad = 1;
     if (req.body.cantidad != null && req.body.cantidad !== '') {
       defCantidad = Number(req.body.cantidad);
@@ -468,7 +485,10 @@ export function createApp() {
     const ids = await tx(async () => {
       const created = [];
       for (const [pid, item] of byPerson.entries()) {
-        const talla = item.talla !== undefined && String(item.talla).trim() !== '' ? String(item.talla).trim() : defTalla;
+        const itemTallaRaw = item.talla !== undefined && String(item.talla).trim() !== '' ? String(item.talla).trim() : null;
+        const itemModRaw = item.modelo !== undefined && String(item.modelo).trim() !== '' ? String(item.modelo).trim() : null;
+        const talla = esEpp ? null : (itemTallaRaw ?? defTalla);
+        const modelo = esEpp ? (itemModRaw ?? itemTallaRaw ?? defModelo) : (itemModRaw ?? defModelo);
         const cantidad = Math.max(1, Number(item.cantidad) || defCantidad);
         const fechaEntrega = item.fecha_entrega ? String(item.fecha_entrega).trim() : defEntrega;
         const fechaVenc = item.fecha_vencimiento !== undefined
@@ -476,10 +496,21 @@ export function createApp() {
           : defVenc;
         const estado = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].includes(item.estado) ? item.estado : defEstado;
         const r = await db.run(
-          'INSERT INTO vestimenta (personal_id, prenda_id, talla, cantidad, fecha_entrega, fecha_vencimiento, estado) VALUES (?,?,?,?,?,?,?)',
-          pid, prendaId, talla, cantidad, fechaEntrega, fechaVenc, estado,
+          'INSERT INTO vestimenta (personal_id, prenda_id, talla, modelo, cantidad, fecha_entrega, fecha_vencimiento, estado) VALUES (?,?,?,?,?,?,?,?)',
+          pid, prendaId, talla, modelo, cantidad, fechaEntrega, fechaVenc, estado,
         );
-        created.push(Number(r.lastInsertRowid));
+        const newVestId = Number(r.lastInsertRowid);
+        await syncVestimentaCreate({
+          prendaId,
+          talla,
+          modelo,
+          cantidad,
+          personalId: pid,
+          vestimentaId: newVestId,
+          usuarioId: req.user.id,
+          motivo: 'Entrega masiva a personal',
+        });
+        created.push(newVestId);
       }
       return created;
     });
@@ -539,9 +570,29 @@ export function createApp() {
         if (name === 'vestimenta') await assertPersonalInScope(req.user, data.personal_id);
       }
       for (const f of cfg.required) if (data[f] == null) throw fail(400, `Campo requerido: ${f}`);
+      if (name === 'vestimenta' && data.prenda_id) {
+        const pr = await db.get('SELECT tipo, modelo FROM prendas WHERE id = ?', data.prenda_id);
+        if (pr && isPrendaEpp(pr.tipo)) {
+          if (!data.modelo && data.talla) data.modelo = data.talla;
+          if (!data.modelo && pr.modelo) data.modelo = pr.modelo;
+          data.talla = null;
+        }
+      }
       const keys = Object.keys(data);
       const r = await db.run(`INSERT INTO ${cfg.table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, ...Object.values(data));
       const newId = Number(r.lastInsertRowid);
+      if (name === 'vestimenta') {
+        await syncVestimentaCreate({
+          prendaId: data.prenda_id,
+          talla: data.talla,
+          modelo: data.modelo,
+          cantidad: data.cantidad ?? 1,
+          personalId: data.personal_id,
+          vestimentaId: newId,
+          usuarioId: req.user.id,
+          motivo: 'Entrega individual a personal',
+        });
+      }
       let revision_id = null;
       if (name === 'inventario') {
         const inv = await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, newId);
@@ -623,8 +674,22 @@ export function createApp() {
       const keys = Object.keys(data);
       if (!keys.length) throw fail(400, 'Sin datos');
       const before = name === 'inventario' ? await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, req.params.id) : null;
-      const r = await db.run(`UPDATE ${cfg.table} SET ${keys.map((k) => `${k} = ?`).join(',')} WHERE id = ?`, ...Object.values(data), req.params.id);
+      const beforeVest = name === 'vestimenta' ? await db.get('SELECT * FROM vestimenta WHERE id = ?', req.params.id) : null;
+      if (name === 'vestimenta' && beforeVest) {
+        const nextPrendaId = data.prenda_id ?? beforeVest.prenda_id;
+        const pr = await db.get('SELECT tipo, modelo FROM prendas WHERE id = ?', nextPrendaId);
+        if (pr && isPrendaEpp(pr.tipo)) {
+          if (data.modelo === undefined && data.talla) data.modelo = data.talla;
+          data.talla = null;
+        }
+      }
+      const updateKeys = Object.keys(data);
+      const r = await db.run(`UPDATE ${cfg.table} SET ${updateKeys.map((k) => `${k} = ?`).join(',')} WHERE id = ?`, ...Object.values(data), req.params.id);
       if (!r.changes) throw fail(404, 'No encontrado');
+      if (name === 'vestimenta' && beforeVest) {
+        const afterVest = await db.get('SELECT * FROM vestimenta WHERE id = ?', req.params.id);
+        await syncVestimentaUpdate({ before: beforeVest, after: afterVest, usuarioId: req.user.id });
+      }
       if (name === 'inventario' && before) {
         const after = await db.get(`${RESOURCES.inventario.list} WHERE inv.id = ?`, req.params.id);
         if (after) {
@@ -712,8 +777,12 @@ export function createApp() {
           await assertPersonalInScope(req.user, cur.personal_id);
         }
       }
+      const beforeVestDel = name === 'vestimenta' ? await db.get('SELECT * FROM vestimenta WHERE id = ?', req.params.id) : null;
       const r = await db.run(`DELETE FROM ${cfg.table} WHERE id = ?`, req.params.id);
       if (!r.changes) throw fail(404, 'No encontrado');
+      if (name === 'vestimenta' && beforeVestDel) {
+        await syncVestimentaDelete({ before: beforeVestDel, usuarioId: req.user.id });
+      }
       await audit(req.user, 'borrar', name, Number(req.params.id));
       res.json({ ok: true });
     }));
@@ -1665,6 +1734,9 @@ export function createApp() {
   pdf.use(can('reportes', 'leer'));
   api.use('/pdf', pdf);
 
+  // ---------- Inventario EPP (solo Administrador, Supervisor y ADC) ----------
+  mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess });
+
   const unidadOr404 = async (id) => {
     const u = await db.get('SELECT u.*, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', id);
     if (!u) throw fail(404, 'Unidad no encontrada');
@@ -1865,17 +1937,24 @@ export function createApp() {
     await assertPersonalInScope(req.user, req.params.personalId);
     const p = await db.get('SELECT p.*, c.nombre AS cuartel FROM personal p LEFT JOIN cuarteles c ON c.id = p.cuartel_id WHERE p.id = ?', req.params.personalId);
     if (!p) throw fail(404, 'No encontrado');
-    const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo, pr.sublinea, pr.marca, pr.modelo FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ? ORDER BY COALESCE(v.fecha_entrega, \'\') DESC, v.id DESC', p.id);
-    const pdfRows = rows.map((r) => ({
-      ...r,
-      prenda_detalle: [r.prenda, [r.marca, r.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
-      linea: r.tipo || '-',
-      fecha_vencimiento: r.fecha_vencimiento || 'No aplica',
-    }));
+    const rows = await db.all('SELECT v.*, pr.nombre AS prenda, pr.tipo, pr.sublinea, pr.marca, pr.modelo AS prenda_modelo FROM vestimenta v JOIN prendas pr ON pr.id = v.prenda_id WHERE v.personal_id = ? ORDER BY COALESCE(v.fecha_entrega, \'\') DESC, v.id DESC', p.id);
+    const pdfRows = rows.map((r) => {
+      const esEpp = isPrendaEpp(r.tipo);
+      const modeloVal = r.modelo || r.prenda_modelo || null;
+      return {
+        ...r,
+        prenda_detalle: esEpp
+          ? [r.prenda, r.marca].filter(Boolean).join(' · ')
+          : [r.prenda, [r.marca, r.prenda_modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · '),
+        linea: r.tipo || '-',
+        talla_modelo: esEpp ? (modeloVal || '-') : (r.talla || '-'),
+        fecha_vencimiento: r.fecha_vencimiento || 'No aplica',
+      };
+    });
     pdfResponse(res, `vestimenta-${p.id}.pdf`, 'Ficha de Vestimenta Personal', (doc) => {
       kv(doc, [['Nombre', `${p.nombre} ${p.apellido || ''}`], ['RUT', p.rut], ['Rango / Cargo', `${p.rango || '-'} / ${p.cargo || '-'}`], ['Cuartel', p.cuartel]]);
       table(doc, [
-        { header: 'Prenda / Marca / Modelo', key: 'prenda_detalle', width: 155 }, { header: 'Línea', key: 'linea', width: 85 }, { header: 'Talla', key: 'talla', width: 40 },
+        { header: 'Prenda / Marca', key: 'prenda_detalle', width: 130 }, { header: 'Línea', key: 'linea', width: 70 }, { header: 'Talla / Modelo', key: 'talla_modelo', width: 80 },
         { header: 'Cant.', key: 'cantidad', width: 35 }, { header: 'Entrega', key: 'fecha_entrega', width: 65 },
         { header: 'Vence', key: 'fecha_vencimiento', width: 65 }, { header: 'Estado', key: 'estado', width: 70, color: estadoColor },
       ], pdfRows);

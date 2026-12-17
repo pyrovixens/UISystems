@@ -85,7 +85,7 @@ export const RESOURCES = {
   vestimenta: {
     alias: 'v',
     table: 'vestimenta',
-    fields: ['personal_id', 'prenda_id', 'talla', 'cantidad', 'fecha_entrega', 'fecha_vencimiento', 'estado'],
+    fields: ['personal_id', 'prenda_id', 'talla', 'modelo', 'cantidad', 'fecha_entrega', 'fecha_vencimiento', 'estado'],
     required: ['personal_id', 'prenda_id'],
     list: `SELECT v.*, (p.nombre || ' ' || COALESCE(p.apellido,'')) AS persona, p.rut, c.nombre AS cuartel,
             pr.nombre AS prenda, pr.tipo AS prenda_tipo, pr.sublinea AS prenda_sublinea,

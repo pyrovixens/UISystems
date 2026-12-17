@@ -24,9 +24,9 @@ export async function seed({ demo = true } = {}) {
       (m) => (['usuarios', 'roles', 'auditoria'].includes(m) ? R : ALL), 0, 1);
     await addRol('Líder de Postura', 'Chequeos, cuadraturas, ingresos de inventario y reporte de fallas (escala a Supervisor)',
       (m) => (['inventario', 'implementos', 'chequeos', 'fallas', 'prendas', 'vestimenta'].includes(m) ? RW
-        : ['usuarios', 'roles', 'auditoria', 'reglas', 'revisiones'].includes(m) ? null : R));
+        : ['usuarios', 'roles', 'auditoria', 'reglas', 'revisiones', 'inventario_epp'].includes(m) ? null : R));
     await addRol('Brigadista', 'Reporte de fallas, faltantes y chequeos de postura (escala a Supervisor)',
-      (m) => (m === 'fallas' ? { leer: 1, escribir: 1 } : m === 'chequeos' ? { leer: 1, escribir: 1 } : ['usuarios', 'roles', 'auditoria', 'revisiones'].includes(m) ? null : R));
+      (m) => (m === 'fallas' ? { leer: 1, escribir: 1 } : m === 'chequeos' ? { leer: 1, escribir: 1 } : ['usuarios', 'roles', 'auditoria', 'revisiones', 'inventario_epp'].includes(m) ? null : R));
 
     await db.run('INSERT INTO usuarios (username, password_hash, nombre, rol_id) VALUES (?,?,?,?)',
       'admin', bcrypt.hashSync('admin123', 10), 'Administrador', admin);
@@ -114,10 +114,15 @@ export async function seed({ demo = true } = {}) {
       ['Gorro / Jockey', 'Uniforme', 'Gorro / Jockey', null],
     ];
     for (const [n, t, s, v] of extrasPrendas) await pr(n, t, s, null, null, v);
-    const ves = 'INSERT INTO vestimenta (personal_id, prenda_id, talla, fecha_entrega, fecha_vencimiento) VALUES (?,?,?,?,?)';
-    await ins(ves, p1, chaqueta, 'L', '2022-03-01', '2027-03-01');
-    await ins(ves, p1, casco, 'U', '2020-01-10', '2030-01-10');
-    await ins(ves, p2, botas, '38', '2024-01-01', '2026-12-30');
+    const ves = 'INSERT INTO vestimenta (personal_id, prenda_id, talla, modelo, fecha_entrega, fecha_vencimiento) VALUES (?,?,?,?,?,?)';
+    await ins(ves, p1, chaqueta, 'L', null, '2022-03-01', '2027-03-01');
+    await ins(ves, p1, casco, null, 'Gallet F1XF', '2020-01-10', '2030-01-10');
+    await ins(ves, p2, botas, '38', null, '2024-01-01', '2026-12-30');
+
+    const epp = 'INSERT INTO inventario_epp (prenda_id, talla, stock_bodega, stock_minimo, ubicacion, actualizado) VALUES (?,?,?,?,?,?)';
+    await ins(epp, chaqueta, 'L', 6, 3, 'Bodega Central · Estante A1', '2026-01-01 09:00:00');
+    await ins(epp, casco, 'Gallet F1XF', 10, 4, 'Bodega Central · Estante A2', '2026-01-01 09:00:00');
+    await ins(epp, botas, '38', 4, 2, 'Bodega Central · Estante B1', '2026-01-01 09:00:00');
   });
 }
 

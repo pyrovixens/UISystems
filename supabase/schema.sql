@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS vestimenta (
   personal_id BIGINT NOT NULL REFERENCES personal(id) ON DELETE CASCADE,
   prenda_id BIGINT NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
   talla TEXT,
+  modelo TEXT,
   cantidad INTEGER DEFAULT 1,
   fecha_entrega TEXT,
   fecha_vencimiento TEXT,
@@ -248,6 +249,62 @@ CREATE TABLE IF NOT EXISTS sesiones (
   revocada INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS inventario_epp (
+  id BIGSERIAL PRIMARY KEY,
+  prenda_id BIGINT NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT NOT NULL DEFAULT '',
+  stock_bodega INTEGER NOT NULL DEFAULT 0 CHECK (stock_bodega >= 0),
+  stock_minimo INTEGER NOT NULL DEFAULT 0 CHECK (stock_minimo >= 0),
+  ubicacion TEXT,
+  observaciones TEXT,
+  actualizado TEXT,
+  UNIQUE(prenda_id, talla)
+);
+
+CREATE TABLE IF NOT EXISTS epp_movimientos (
+  id BIGSERIAL PRIMARY KEY,
+  inventario_epp_id BIGINT REFERENCES inventario_epp(id) ON DELETE SET NULL,
+  prenda_id BIGINT NOT NULL REFERENCES prendas(id) ON DELETE CASCADE,
+  talla TEXT NOT NULL DEFAULT '',
+  tipo TEXT NOT NULL,
+  cantidad INTEGER NOT NULL,
+  stock_anterior INTEGER NOT NULL DEFAULT 0,
+  stock_nuevo INTEGER NOT NULL DEFAULT 0,
+  personal_id BIGINT REFERENCES personal(id) ON DELETE SET NULL,
+  vestimenta_id BIGINT REFERENCES vestimenta(id) ON DELETE SET NULL,
+  usuario_id BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  motivo TEXT,
+  fecha TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS epp_cuadraturas (
+  id BIGSERIAL PRIMARY KEY,
+  usuario_id BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  fecha TEXT NOT NULL,
+  resultado TEXT DEFAULT 'conforme',
+  total_items INTEGER DEFAULT 0,
+  items_con_diferencia INTEGER DEFAULT 0,
+  total_bodega_esperado INTEGER DEFAULT 0,
+  total_bodega_contado INTEGER DEFAULT 0,
+  total_entregado_personal INTEGER DEFAULT 0,
+  observaciones TEXT
+);
+
+CREATE TABLE IF NOT EXISTS epp_cuadratura_detalle (
+  id BIGSERIAL PRIMARY KEY,
+  cuadratura_id BIGINT NOT NULL REFERENCES epp_cuadraturas(id) ON DELETE CASCADE,
+  inventario_epp_id BIGINT REFERENCES inventario_epp(id) ON DELETE SET NULL,
+  prenda_id BIGINT REFERENCES prendas(id) ON DELETE SET NULL,
+  prenda TEXT NOT NULL,
+  tipo_linea TEXT,
+  talla TEXT NOT NULL DEFAULT '',
+  stock_esperado INTEGER NOT NULL DEFAULT 0,
+  stock_contado INTEGER NOT NULL DEFAULT 0,
+  diferencia INTEGER NOT NULL DEFAULT 0,
+  entregado_personal INTEGER NOT NULL DEFAULT 0,
+  observacion TEXT
+);
+
 -- Índices recomendados para rendimiento operativo y claves foráneas
 CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
@@ -279,6 +336,18 @@ CREATE INDEX IF NOT EXISTS idx_revisiones_revisado ON revisiones(revisado_por);
 CREATE INDEX IF NOT EXISTS idx_notificaciones_usuario ON notificaciones(usuario_id, leida);
 CREATE INDEX IF NOT EXISTS idx_notificaciones_revision ON notificaciones(revision_id);
 CREATE INDEX IF NOT EXISTS idx_sesiones_usuario ON sesiones(usuario_id);
+CREATE INDEX IF NOT EXISTS idx_inventario_epp_prenda ON inventario_epp(prenda_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_inv ON epp_movimientos(inventario_epp_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_prenda ON epp_movimientos(prenda_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_personal ON epp_movimientos(personal_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_vestimenta ON epp_movimientos(vestimenta_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_usuario ON epp_movimientos(usuario_id);
+CREATE INDEX IF NOT EXISTS idx_epp_movimientos_fecha ON epp_movimientos(fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_epp_cuadraturas_usuario ON epp_cuadraturas(usuario_id);
+CREATE INDEX IF NOT EXISTS idx_epp_cuadraturas_fecha ON epp_cuadraturas(fecha DESC);
+CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_cuad ON epp_cuadratura_detalle(cuadratura_id);
+CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_inv ON epp_cuadratura_detalle(inventario_epp_id);
+CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_prenda ON epp_cuadratura_detalle(prenda_id);
 
 -- Seguridad Supabase: activar Row Level Security en todas las tablas para bloquear
 -- acceso directo vía llave pública anon/PostgREST (el backend conecta vía DATABASE_URL)
@@ -303,3 +372,7 @@ ALTER TABLE revisiones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE notificaciones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE inventario_campos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sesiones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventario_epp ENABLE ROW LEVEL SECURITY;
+ALTER TABLE epp_movimientos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE epp_cuadraturas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE epp_cuadratura_detalle ENABLE ROW LEVEL SECURITY;
