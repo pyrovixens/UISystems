@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../api.js';
 import { useAuth } from '../auth.jsx';
 import { Badge, Modal, SearchInput, SearchSelect, useUi, useModalClose, useOptions, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
-import { EntregaMasivaModal, isPrendaEpp } from './prendas.jsx';
+import { EntregaMasivaModal, Prendas, isPrendaEpp } from './prendas.jsx';
 
 const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const formatPrendaOpt = (p) => [p.nombre, [p.marca, p.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
@@ -573,10 +573,18 @@ function VerCuadraturaEppModal({ cuadratura, canPdf, onClose }) {
 export function InventarioEpp() {
   const { can } = useAuth();
   const { toast, confirm } = useUi();
+  const [searchParams, setSearchParams] = useSearchParams();
   const cuarteles = useOptions('cuarteles', (r) => r.nombre);
   const personalOpts = useOptions('personal', (p) => `${p.nombre || ''} ${p.apellido || ''}`.trim());
 
-  const [tab, setTab] = useState('stock');
+  const validTabs = ['stock', 'entregas', 'cuadraturas', 'movimientos', ...(can('prendas', 'leer') ? ['catalogo'] : [])];
+  const paramTab = searchParams.get('tab') || '';
+  const tab = validTabs.includes(paramTab) ? paramTab : 'stock';
+  const setTab = (next) => {
+    const sp = new URLSearchParams(searchParams);
+    if (next === 'stock') sp.delete('tab'); else sp.set('tab', next);
+    setSearchParams(sp, { replace: true });
+  };
   const [resumen, setResumen] = useState(null);
   const [items, setItems] = useState([]);
   const [prendas, setPrendas] = useState([]);
@@ -647,17 +655,25 @@ export function InventarioEpp() {
     api(`/inventario-epp/movimientos${qs ? `?${qs}` : ''}`).then(setMovimientos).catch(() => {});
   }, [tipoMov, qMov]);
 
+  const loadCatalogo = useCallback(() => {
+    api('/prendas').then(setPrendas).catch(() => {});
+    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
+  }, []);
+
   const reloadAll = useCallback(() => {
+    loadCatalogo();
     loadStock();
     loadEntregas();
     loadCuadraturas();
     loadMovimientos();
-  }, [loadStock, loadEntregas, loadCuadraturas, loadMovimientos]);
+  }, [loadCatalogo, loadStock, loadEntregas, loadCuadraturas, loadMovimientos]);
 
   useEffect(() => {
-    api('/prendas').then(setPrendas).catch(() => {});
-    api('/prendas/tipos').then((r) => setLineas(r.lineas || [])).catch(() => {});
-  }, []);
+    loadCatalogo();
+    const onCatalogSync = () => { loadCatalogo(); loadStock(); };
+    window.addEventListener('postura:prendas-changed', onCatalogSync);
+    return () => window.removeEventListener('postura:prendas-changed', onCatalogSync);
+  }, [loadCatalogo, loadStock]);
 
   useEffect(() => { loadStock(); }, [loadStock]);
   useEffect(() => { if (tab === 'entregas') loadEntregas(); }, [tab, loadEntregas]);
@@ -761,6 +777,11 @@ export function InventarioEpp() {
         <button type="button" className={`tab${tab === 'movimientos' ? ' active' : ''}`} onClick={() => setTab('movimientos')}>
           Kardex / Movimientos
         </button>
+        {can('prendas', 'leer') && (
+          <button type="button" className={`tab${tab === 'catalogo' ? ' active' : ''}`} onClick={() => setTab('catalogo')}>
+            Catálogo y Líneas ({prendas.length})
+          </button>
+        )}
       </div>
 
       {tab === 'stock' && (
@@ -1057,6 +1078,10 @@ export function InventarioEpp() {
             </table>
           </div>
         </>
+      )}
+
+      {tab === 'catalogo' && can('prendas', 'leer') && (
+        <Prendas embedded onCatalogChanged={reloadAll} />
       )}
 
       {editItem && (

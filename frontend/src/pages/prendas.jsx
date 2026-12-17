@@ -975,7 +975,7 @@ export function EntregaMasivaModal({ initialPrendaId = '', initialTalla = '', in
 }
 
 // ===================== Página Catálogo de Prendas =====================
-export function Prendas() {
+export function Prendas({ embedded = false, onCatalogChanged = null } = {}) {
   const { can } = useAuth();
   const { toast, confirm } = useUi();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -983,18 +983,31 @@ export function Prendas() {
   const [lineas, setLineas] = useState([]);
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
+  const [localTipo, setLocalTipo] = useState('');
+  const [localSub, setLocalSub] = useState('');
   const [edit, setEdit] = useState(null);
   const [manageTipos, setManageTipos] = useState(false);
   const [entregarPrenda, setEntregarPrenda] = useState(null);
 
-  const tipoFiltro = searchParams.get('tipo') || '';
-  const subFiltro = searchParams.get('sublinea') || '';
+  const tipoFiltro = embedded ? localTipo : (searchParams.get('tipo') || '');
+  const subFiltro = embedded ? localSub : (searchParams.get('sublinea') || '');
 
   const setFilter = (k, v) => {
+    if (embedded) {
+      if (k === 'tipo') { setLocalTipo(v); setLocalSub(''); }
+      else if (k === 'sublinea') setLocalSub(v);
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     if (v) next.set(k, v); else next.delete(k);
     if (k === 'tipo') next.delete('sublinea');
     setSearchParams(next, { replace: true });
+  };
+
+  const clearFilters = () => {
+    setQ('');
+    if (embedded) { setLocalTipo(''); setLocalSub(''); }
+    else setSearchParams({}, { replace: true });
   };
 
   const loadTipos = useCallback(() => {
@@ -1002,20 +1015,26 @@ export function Prendas() {
       const list = r.lineas || [];
       setLineas(list);
       if (tipoFiltro && !list.some((l) => normText(l.nombre) === normText(tipoFiltro))) {
-        const next = new URLSearchParams(searchParams);
-        next.delete('tipo');
-        next.delete('sublinea');
-        setSearchParams(next, { replace: true });
-      } else if (subFiltro) {
-        const allSubs = list.flatMap((l) => l.sublineas || []);
-        if (!allSubs.some((s) => normText(s.nombre) === normText(subFiltro))) {
+        if (embedded) { setLocalTipo(''); setLocalSub(''); }
+        else {
           const next = new URLSearchParams(searchParams);
+          next.delete('tipo');
           next.delete('sublinea');
           setSearchParams(next, { replace: true });
         }
+      } else if (subFiltro) {
+        const allSubs = list.flatMap((l) => l.sublineas || []);
+        if (!allSubs.some((s) => normText(s.nombre) === normText(subFiltro))) {
+          if (embedded) setLocalSub('');
+          else {
+            const next = new URLSearchParams(searchParams);
+            next.delete('sublinea');
+            setSearchParams(next, { replace: true });
+          }
+        }
       }
     }).catch(() => {});
-  }, [tipoFiltro, subFiltro, searchParams, setSearchParams]);
+  }, [embedded, tipoFiltro, subFiltro, searchParams, setSearchParams]);
 
   const loadRows = useCallback(() => {
     const qs = new URLSearchParams(Object.entries({ tipo: tipoFiltro, sublinea: subFiltro }).filter(([, v]) => v)).toString();
@@ -1039,6 +1058,8 @@ export function Prendas() {
       toast.success('Prenda creada');
     }
     loadRows();
+    window.dispatchEvent(new Event('postura:prendas-changed'));
+    onCatalogChanged?.();
   };
 
   const del = async (row) => {
@@ -1047,6 +1068,8 @@ export function Prendas() {
       await api(`/prendas/${row.id}`, { method: 'DELETE' });
       toast.success('Prenda eliminada');
       loadRows();
+      window.dispatchEvent(new Event('postura:prendas-changed'));
+      onCatalogChanged?.();
     } catch (e) { toast.error(e.message); }
   };
 
@@ -1086,15 +1109,17 @@ export function Prendas() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Catálogo de Prendas <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
-        <div className="actions">
-          <button type="button" className="btn" onClick={() => setManageTipos(true)}><Icon name="layers" size={14} /> Líneas y Sublíneas</button>
-          {can('prendas', 'escribir') && (
-            <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva Prenda</button>
-          )}
+      {!embedded && (
+        <div className="page-head">
+          <h1>Catálogo de Prendas <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}>({filtered.length})</span></h1>
+          <div className="actions">
+            <button type="button" className="btn" onClick={() => setManageTipos(true)}><Icon name="layers" size={14} /> Líneas y Sublíneas</button>
+            {can('prendas', 'escribir') && (
+              <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva Prenda</button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
       {err && <div className="error">{err}</div>}
 
       <div className="filters">
@@ -1109,7 +1134,15 @@ export function Prendas() {
             {subOpciones.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
         )}
-        {hasFilters && <button type="button" className="btn sm" onClick={() => { setQ(''); setSearchParams({}, { replace: true }); }}>× Limpiar</button>}
+        {hasFilters && <button type="button" className="btn sm" onClick={clearFilters}>× Limpiar</button>}
+        {embedded && (
+          <div className="actions" style={{ marginLeft: 'auto' }}>
+            <button type="button" className="btn" onClick={() => setManageTipos(true)}><Icon name="layers" size={14} /> Líneas y Sublíneas</button>
+            {can('prendas', 'escribir') && (
+              <button type="button" className="btn primary" onClick={() => setEdit({ tipo: tipoFiltro, sublinea: subFiltro })}>+ Nueva Prenda</button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="table-wrap">
@@ -1168,14 +1201,16 @@ export function Prendas() {
       {manageTipos && (
         <GestionTiposPrendaModal
           onClose={() => setManageTipos(false)}
-          onChanged={() => { loadTipos(); loadRows(); }}
+          onChanged={() => { loadTipos(); loadRows(); onCatalogChanged?.(); }}
         />
       )}
 
       {entregarPrenda && (
         <EntregaMasivaModal
           initialPrendaId={entregarPrenda.id}
+          initialTalla={isPrendaEpp(entregarPrenda.tipo) ? (entregarPrenda.modelo || '') : ''}
           onClose={() => setEntregarPrenda(null)}
+          onDone={() => onCatalogChanged?.()}
         />
       )}
     </>

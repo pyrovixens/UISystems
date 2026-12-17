@@ -8,7 +8,7 @@ import { UiProvider, Badge, Modal } from './components/ui.jsx';
 import { Icon } from './components/icons.jsx';
 import { api, notifyRevisionesChanged } from './api.js';
 import { Cuarteles, Unidades, Dotaciones, Reglas } from './pages/crud.jsx';
-import { Personal, Prendas, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
+import { Personal, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
 import { Inventario, Implementos } from './pages/inventario.jsx';
 import { InventarioEpp } from './pages/epp.jsx';
 import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
@@ -32,7 +32,6 @@ const MENU = [
   ]],
   ['personal', 'Personal', [
     ['/personal', 'Personal', 'personal', Personal], ['/vestimenta', 'Vestimenta', 'vestimenta', Vestimenta],
-    ['/prendas', 'Catálogo de Prendas', 'prendas', Prendas],
   ]],
   ['administracion', 'Administración', [
     ['/usuarios', 'Usuarios', 'usuarios', Usuarios], ['/roles', 'Roles y Permisos', 'roles', Roles],
@@ -425,6 +424,12 @@ function Layout() {
             {!hasRoot && <Route path="/" element={<Navigate to={firstRoute} replace />} />}
             {visible('unidades') && <Route path="/unidades/:id" element={<UnidadFicha />} />}
             {visible('personal') && <Route path="/personal/:id" element={<PersonalFicha />} />}
+            <Route
+              path="/prendas"
+              element={user?.acceso_global && can('inventario_epp', 'leer')
+                ? <Navigate to="/inventario-epp?tab=catalogo" replace />
+                : <Navigate to={visible('vestimenta') ? '/vestimenta' : firstRoute} replace />}
+            />
             <Route path="/perfil" element={<Perfil />} />
             <Route path="*" element={<p>Página no encontrada o sin permiso.</p>} />
           </Routes>
