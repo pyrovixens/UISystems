@@ -790,4 +790,70 @@ test('flujo completo', async (t) => {
     const hist = (await call('/entregas-epp', { token: tk })).data;
     assert.ok(hist.some((f) => f.id === fichaEntA.id) && hist.some((f) => f.id === fichaEntB.id));
   }
+
+  // Ciclo de Revisión de Firma:
+  // 1) Usuario normal NO puede cambiar estado de revisión (403)
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/revision`, {
+    method: 'PUT', token: loginA.token,
+    body: { accion: 'en_revision_firma', observacion_revision: 'No autorizado' },
+  })).status, 403);
+
+  // 2) Supervisor devuelve fichaEntA a `en_revision_firma` indicando la acción requerida
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/revision`, {
+    method: 'PUT', token: st,
+    body: { accion: 'en_revision_firma', observacion_revision: '' },
+  })).status, 400);
+  const devRev = await call(`/entregas-epp/${fichaEntA.id}/revision`, {
+    method: 'PUT', token: st,
+    body: { accion: 'en_revision_firma', observacion_revision: 'Firma borrosa, favor confirmar RUT y volver a firmar' },
+  });
+  assert.equal(devRev.status, 200);
+  assert.equal(devRev.data.estado, 'en_revision_firma');
+
+  // 3) Personal ve la ficha habilitada nuevamente (`puede_firmar: true`), aparece en su resumen pendiente,
+  //    y otro usuario (persB) sigue bloqueado (403)
+  const resMiasA = (await call('/entregas-epp/resumen', { token: loginA.token })).data;
+  assert.ok(resMiasA.pendientes_mias >= 1);
+  const detRevA = (await call(`/entregas-epp/${fichaEntA.id}`, { token: loginA.token })).data;
+  assert.equal(detRevA.estado, 'en_revision_firma');
+  assert.equal(detRevA.puede_firmar, true);
+  assert.equal(detRevA.observacion_revision, 'Firma borrosa, favor confirmar RUT y volver a firmar');
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginB.token,
+    body: { firma_nombre: 'Intruso B', firma_rut: '22.222.222-2', firma_imagen: fakePng },
+  })).status, 403);
+
+  // 4) Personal corrige y reenvía la documentación firmada a los encargados
+  const resendA = await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: {
+      firma_nombre: 'Juan Pérez González',
+      firma_rut: '11.111.111-1',
+      firma_imagen: fakePng,
+      comentario_personal: 'Firma repetida legible y nombre completo actualizado',
+    },
+  });
+  assert.equal(resendA.status, 200);
+  assert.equal(resendA.data.estado, 'firmada');
+  assert.equal(resendA.data.firma_nombre, 'Juan Pérez González');
+  assert.equal(resendA.data.comentario_personal, 'Firma repetida legible y nombre completo actualizado');
+
+  // Supervisor recibe notificación del reenvío y valida conforme la ficha (`validada` -> inmutable)
+  const supNotifsEnd = (await call('/notificaciones', { token: st })).data;
+  assert.ok(supNotifsEnd.items.some((n) => n.titulo.includes(`#${fichaEntA.id} corregida y reenviada`)));
+
+  const valRes = await call(`/entregas-epp/${fichaEntA.id}/revision`, {
+    method: 'PUT', token: st,
+    body: { accion: 'validada' },
+  });
+  assert.equal(valRes.status, 200);
+  assert.equal(valRes.data.estado, 'validada');
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/firmar`, {
+    method: 'POST', token: loginA.token,
+    body: { firma_nombre: 'Juan Pérez', firma_rut: '11.111.111-1', firma_imagen: fakePng },
+  })).status, 400);
+  assert.equal((await call(`/entregas-epp/${fichaEntA.id}/revision`, {
+    method: 'PUT', token: st,
+    body: { accion: 'en_revision_firma', observacion_revision: 'Ya validada' },
+  })).status, 400);
 });

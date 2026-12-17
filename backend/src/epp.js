@@ -822,6 +822,7 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     SELECT e.id, e.personal_id, e.entregado_por, e.entregado_nombre, e.entregado_rol,
            e.fecha_entrega, e.observaciones, e.estado,
            e.firma_nombre, e.firma_rut, e.firmado_por, e.fecha_firma,
+           e.observacion_revision, e.revisado_por, e.revisado_nombre, e.fecha_revision, e.comentario_personal,
            (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
            p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel,
            COALESCE((SELECT CAST(COUNT(*) AS INTEGER) FROM epp_entrega_items it WHERE it.entrega_id = e.id), 0) AS items_count,
@@ -840,10 +841,10 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
   api.get('/entregas-epp/resumen', wrap(async (req, res) => {
     const myPid = req.user?.personal_id ? Number(req.user.personal_id) : null;
     const pendientes_mias = myPid
-      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE personal_id = ? AND estado = 'pendiente_firma'", myPid))?.n || 0)
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE personal_id = ? AND estado IN ('pendiente_firma', 'en_revision_firma')", myPid))?.n || 0)
       : 0;
     const pendientes_total = req.user?.acceso_global
-      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado = 'pendiente_firma'"))?.n || 0)
+      ? Number((await db.get("SELECT COUNT(*) AS n FROM epp_entregas WHERE estado IN ('pendiente_firma', 'en_revision_firma')"))?.n || 0)
       : 0;
     res.json({
       pendientes_mias,
@@ -876,7 +877,7 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     }
 
     const rows = await db.all(
-      `${ENTREGA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE e.estado WHEN 'pendiente_firma' THEN 0 ELSE 1 END, e.id DESC LIMIT 300`,
+      `${ENTREGA_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY CASE e.estado WHEN 'en_revision_firma' THEN 0 WHEN 'pendiente_firma' THEN 1 WHEN 'firmada' THEN 2 ELSE 3 END, e.id DESC LIMIT 300`,
       ...params,
     );
 
@@ -916,10 +917,11 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
       throw fail(403, 'Acceso restringido: solo puedes consultar tus propias fichas de entrega.');
     }
     const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
+    const editableFirma = row.estado === 'pendiente_firma' || row.estado === 'en_revision_firma';
     res.json({
       ...row,
       items,
-      puede_firmar: row.estado === 'pendiente_firma' && canAccessEntrega(req.user, row),
+      puede_firmar: editableFirma && canAccessEntrega(req.user, row),
     });
   }));
 
@@ -1024,13 +1026,19 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     if (!canAccessEntrega(req.user, row)) {
       throw fail(403, 'Acceso restringido: solo el destinatario o un Supervisor/ADC puede firmar esta ficha.');
     }
-    if (row.estado === 'firmada') {
-      throw fail(400, 'Esta ficha de entrega ya se encuentra firmada.');
+    if (row.estado !== 'pendiente_firma' && row.estado !== 'en_revision_firma') {
+      throw fail(400, row.estado === 'validada'
+        ? 'Esta ficha de entrega ya fue validada y no puede modificarse.'
+        : 'Esta ficha de entrega ya se encuentra firmada.');
     }
 
+    const esReenvio = row.estado === 'en_revision_firma';
     const firmaNombre = String(req.body.firma_nombre || '').trim();
     const firmaRut = String(req.body.firma_rut || '').trim();
     const firmaImagen = String(req.body.firma_imagen || '').trim();
+    const comentarioPersonal = req.body.comentario_personal !== undefined
+      ? (String(req.body.comentario_personal || '').trim() || null)
+      : row.comentario_personal;
 
     if (firmaNombre.length < 3) throw fail(400, 'Ingrese su nombre completo para firmar.');
     if (firmaRut.length < 6) throw fail(400, 'Ingrese su RUT válido para firmar.');
@@ -1042,25 +1050,36 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     await tx(async () => {
       await db.run(
         `UPDATE epp_entregas
-         SET estado = 'firmada', firma_nombre = ?, firma_rut = ?, firma_imagen = ?, firmado_por = ?, fecha_firma = ?
+         SET estado = 'firmada', firma_nombre = ?, firma_rut = ?, firma_imagen = ?, firmado_por = ?, fecha_firma = ?, comentario_personal = ?
          WHERE id = ?`,
-        firmaNombre, firmaRut, firmaImagen, req.user.id, ts, row.id,
+        firmaNombre, firmaRut, firmaImagen, req.user.id, ts, comentarioPersonal, row.id,
       );
-      if (row.entregado_por && Number(row.entregado_por) !== Number(req.user.id)) {
+      const notifyIds = new Set();
+      if (row.entregado_por && Number(row.entregado_por) !== Number(req.user.id)) notifyIds.add(Number(row.entregado_por));
+      if (row.revisado_por && Number(row.revisado_por) !== Number(req.user.id)) notifyIds.add(Number(row.revisado_por));
+      const notifTitle = esReenvio
+        ? `Ficha de Entrega EPP #${row.id} corregida y reenviada`
+        : `Ficha de Entrega EPP #${row.id} firmada`;
+      const notifMsg = esReenvio
+        ? `${firmaNombre} (RUT ${firmaRut}) completó la revisión y reenvió firmada la Ficha de Entrega EPP #${row.id}.${comentarioPersonal ? ` Comentario: ${comentarioPersonal}` : ''}`
+        : `${firmaNombre} (RUT ${firmaRut}) firmó conforme la recepción de la Ficha de Entrega EPP #${row.id}.`;
+      for (const uid of notifyIds) {
         await db.run(
           'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
-          row.entregado_por,
+          uid,
           null,
-          `Ficha de Entrega EPP #${row.id} firmada`,
-          `${firmaNombre} (RUT ${firmaRut}) firmó conforme la recepción de la Ficha de Entrega EPP #${row.id}.`,
-          'pendiente',
+          notifTitle,
+          notifMsg,
+          esReenvio ? 'observado' : 'pendiente',
           'revisado',
           ts,
         );
       }
     });
 
-    await audit(req.user, 'firmar', 'inventario_epp', row.id, { firma_nombre: firmaNombre, firma_rut: firmaRut, fecha_firma: ts });
+    await audit(req.user, esReenvio ? 'reenviar_firma' : 'firmar', 'inventario_epp', row.id, {
+      firma_nombre: firmaNombre, firma_rut: firmaRut, fecha_firma: ts, comentario_personal: comentarioPersonal,
+    });
     const updated = await db.get(
       `SELECT e.*, (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
               p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel
@@ -1070,6 +1089,89 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     );
     const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
     res.json({ ...updated, items, puede_firmar: false });
+  }));
+
+  // Revisión de firma por Encargados (solo Administrador, Supervisor y ADC):
+  // permite devolver a `en_revision_firma` (habilitando al personal para corregir y reenviar) o marcar `validada`
+  api.put('/entregas-epp/:id/revision', ...guard('modificar'), wrap(async (req, res) => {
+    const row = await db.get('SELECT * FROM epp_entregas WHERE id = ?', req.params.id);
+    if (!row) throw fail(404, 'Ficha de entrega no encontrada');
+
+    const accion = String(req.body.accion || '').trim();
+    if (!['en_revision_firma', 'validada'].includes(accion)) {
+      throw fail(400, 'Acción de revisión inválida (use en_revision_firma o validada)');
+    }
+    const obs = String(req.body.observacion_revision || '').trim() || null;
+
+    if (accion === 'en_revision_firma') {
+      if (row.estado === 'validada') {
+        throw fail(400, 'No se puede devolver a revisión una ficha que ya fue validada.');
+      }
+      if (!obs || obs.length < 3) {
+        throw fail(400, 'Indique la acción requerida u observación para que el personal corrija su firma.');
+      }
+    } else if (accion === 'validada') {
+      if (row.estado !== 'firmada') {
+        throw fail(400, 'Solo se pueden validar fichas que ya estén firmadas por el personal.');
+      }
+    }
+
+    const ts = nowLocal();
+    const revNombre = req.user.nombre || req.user.username;
+    await tx(async () => {
+      await db.run(
+        `UPDATE epp_entregas
+         SET estado = ?, observacion_revision = ?, revisado_por = ?, revisado_nombre = ?, fecha_revision = ?
+         WHERE id = ?`,
+        accion,
+        accion === 'en_revision_firma' ? obs : (obs || row.observacion_revision),
+        req.user.id,
+        revNombre,
+        ts,
+        row.id,
+      );
+      const linkedUsers = await db.all('SELECT id FROM usuarios WHERE activo = 1 AND personal_id = ?', row.personal_id);
+      for (const lu of linkedUsers) {
+        if (accion === 'en_revision_firma') {
+          await db.run(
+            'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+            lu.id,
+            null,
+            `Acción requerida en Ficha de Entrega EPP #${row.id}`,
+            `${revNombre} devolvió tu ficha a Revisión de Firma: "${obs}". Ingresa a "Mis Fichas de Entrega" para completar la corrección y reenviar.`,
+            row.estado,
+            'observado',
+            ts,
+          );
+        } else {
+          await db.run(
+            'INSERT INTO notificaciones (usuario_id, revision_id, titulo, mensaje, estado_anterior, estado_nuevo, fecha) VALUES (?,?,?,?,?,?,?)',
+            lu.id,
+            null,
+            `Ficha de Entrega EPP #${row.id} validada`,
+            `${revNombre} validó conforme tu Ficha de Entrega EPP #${row.id}.`,
+            row.estado,
+            'revisado',
+            ts,
+          );
+        }
+      }
+    });
+
+    await audit(req.user, 'revisar_firma', 'inventario_epp', row.id, { estado_anterior: row.estado, estado: accion, observacion_revision: obs });
+    const updated = await db.get(
+      `SELECT e.*, (p.nombre || ' ' || COALESCE(p.apellido, '')) AS persona,
+              p.rut, p.rango, p.cargo, p.cuartel_id, c.nombre AS cuartel
+       FROM epp_entregas e JOIN personal p ON p.id = e.personal_id LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE e.id = ?`,
+      row.id,
+    );
+    const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
+    res.json({
+      ...updated,
+      items,
+      puede_firmar: (updated.estado === 'pendiente_firma' || updated.estado === 'en_revision_firma') && canAccessEntrega(req.user, updated),
+    });
   }));
 
   // PDF Comprobante de Ficha de Entrega (accesible por el destinatario o por Admin/Supervisor/ADC)
@@ -1089,15 +1191,26 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     }
     const items = await db.all('SELECT * FROM epp_entrega_items WHERE entrega_id = ? ORDER BY id ASC', row.id);
 
+    const estadoPdfMap = {
+      validada: 'VALIDADA CONFORME',
+      firmada: 'FIRMADA · ENVIADA',
+      en_revision_firma: 'EN REVISIÓN DE FIRMA',
+      pendiente_firma: 'PENDIENTE DE FIRMA',
+    };
+    const tieneFirmaValida = (row.estado === 'firmada' || row.estado === 'validada')
+      && row.firma_imagen?.startsWith('data:image/png;base64,');
+
     pdfResponse(res, `ficha-entrega-epp-${row.id}.pdf`, `Ficha de Entrega de EPP N° ${row.id}`, (doc) => {
       kv(doc, [
         ['Folio', `N° ${row.id}`],
-        ['Estado', row.estado === 'firmada' ? 'FIRMADA CONFORME' : 'PENDIENTE DE FIRMA'],
+        ['Estado', estadoPdfMap[row.estado] || row.estado],
         ['Fecha de entrega', row.fecha_entrega],
         ['Personal receptor', `${row.persona} · RUT: ${row.rut || '-'}`],
         ['Rango / Cargo / Cuartel', `${row.rango || '-'} · ${row.cargo || '-'} · ${row.cuartel || '-'}`],
         ['Entregado por', `${row.entregado_nombre || '-'}${row.entregado_rol ? ` (${row.entregado_rol})` : ''}`],
         ...(row.observaciones ? [['Observaciones', row.observaciones]] : []),
+        ...(row.observacion_revision ? [['Observación de revisión', `${row.observacion_revision}${row.revisado_nombre ? ` (${row.revisado_nombre})` : ''}`]] : []),
+        ...(row.comentario_personal ? [['Respuesta del personal', row.comentario_personal]] : []),
       ]);
 
       table(doc, [
@@ -1128,20 +1241,20 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
       const colW = usableW / 2;
 
       // Columna izquierda: Firma del receptor
-      if (row.estado === 'firmada' && row.firma_imagen?.startsWith('data:image/png;base64,')) {
+      if (tieneFirmaValida) {
         try {
           const imgBuf = Buffer.from(row.firma_imagen.slice('data:image/png;base64,'.length), 'base64');
           doc.image(imgBuf, 40 + 25, boxTop, { fit: [colW - 50, 56], align: 'center', valign: 'center' });
         } catch { /* ignore invalid image */ }
       } else {
         doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#888')
-          .text('(Pendiente de firma)', 40, boxTop + 22, { width: colW, align: 'center' });
+          .text(row.estado === 'en_revision_firma' ? '(En revisión de firma)' : '(Pendiente de firma)', 40, boxTop + 22, { width: colW, align: 'center' });
       }
       const lineY = boxTop + 62;
       doc.moveTo(40 + 20, lineY).lineTo(40 + colW - 20, lineY).strokeColor('#000').stroke();
       doc.font('Helvetica-Bold').fontSize(9).fillColor('#000')
         .text('Recibe Conforme', 40, lineY + 4, { width: colW, align: 'center' });
-      if (row.estado === 'firmada') {
+      if (tieneFirmaValida) {
         doc.font('Helvetica').fontSize(8.3).fillColor('#222')
           .text(`${row.firma_nombre || '-'}`, 40, lineY + 17, { width: colW, align: 'center' })
           .text(`RUT: ${row.firma_rut || '-'}`, 40, lineY + 28, { width: colW, align: 'center' })

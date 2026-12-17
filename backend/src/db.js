@@ -461,7 +461,12 @@ CREATE TABLE IF NOT EXISTS epp_entregas (
   firma_rut TEXT,
   firma_imagen TEXT,
   firmado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
-  fecha_firma TEXT
+  fecha_firma TEXT,
+  observacion_revision TEXT,
+  revisado_por INTEGER REFERENCES usuarios(id) ON DELETE SET NULL,
+  revisado_nombre TEXT,
+  fecha_revision TEXT,
+  comentario_personal TEXT
 );
 CREATE TABLE IF NOT EXISTS epp_entrega_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -504,7 +509,7 @@ async function runInitDb() {
       await db.get('SELECT id FROM epp_movimientos LIMIT 1');
       await db.get('SELECT id FROM epp_cuadraturas LIMIT 1');
       await db.get('SELECT id FROM epp_cuadratura_detalle LIMIT 1');
-      await db.get('SELECT id FROM epp_entregas LIMIT 1');
+      await db.get('SELECT id, observacion_revision, comentario_personal FROM epp_entregas LIMIT 1');
       await db.get('SELECT id FROM epp_entrega_items LIMIT 1');
       schemaReady = true;
     } catch {
@@ -526,6 +531,12 @@ async function runInitDb() {
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS marca TEXT;');
       await db.exec('ALTER TABLE prendas ADD COLUMN IF NOT EXISTS modelo TEXT;');
       await db.exec('ALTER TABLE vestimenta ADD COLUMN IF NOT EXISTS modelo TEXT;');
+      await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS observacion_revision TEXT;');
+      await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS revisado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL;');
+      await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS revisado_nombre TEXT;');
+      await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS fecha_revision TEXT;');
+      await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS comentario_personal TEXT;');
+      await db.exec('CREATE INDEX IF NOT EXISTS idx_epp_entregas_revisado ON epp_entregas(revisado_por);');
       await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
       await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
@@ -558,6 +569,11 @@ async function runInitDb() {
     addCol('prendas', 'marca', 'TEXT');
     addCol('prendas', 'modelo', 'TEXT');
     addCol('vestimenta', 'modelo', 'TEXT');
+    addCol('epp_entregas', 'observacion_revision', 'TEXT');
+    addCol('epp_entregas', 'revisado_por', 'INTEGER REFERENCES usuarios(id) ON DELETE SET NULL');
+    addCol('epp_entregas', 'revisado_nombre', 'TEXT');
+    addCol('epp_entregas', 'fecha_revision', 'TEXT');
+    addCol('epp_entregas', 'comentario_personal', 'TEXT');
     if (addedGlobal) {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
     }

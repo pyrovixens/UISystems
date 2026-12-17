@@ -136,6 +136,7 @@ export function SignaturePad({ onChange }) {
 
 // ===================== Modal Ver y Firmar Ficha de Entrega =====================
 export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
+  const { user, can } = useAuth();
   const { toast } = useUi();
   const [ficha, setFicha] = useState(null);
   const [err, setErr] = useState('');
@@ -143,14 +144,22 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
   const [firmaNombre, setFirmaNombre] = useState('');
   const [firmaRut, setFirmaRut] = useState('');
   const [firmaImg, setFirmaImg] = useState('');
+  const [comentarioPersonal, setComentarioPersonal] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Revisión de encargado (Supervisor / ADC / Admin)
+  const [showDevForm, setShowDevForm] = useState(false);
+  const [obsRevision, setObsRevision] = useState('');
+  const [revSaving, setRevSaving] = useState(false);
+  const [revErr, setRevErr] = useState('');
 
   const load = useCallback(() => {
     api(`/entregas-epp/${entregaId}`)
       .then((r) => {
         setFicha(r);
-        setFirmaNombre((prev) => prev || r.persona || '');
-        setFirmaRut((prev) => prev || r.rut || '');
+        setFirmaNombre((prev) => prev || r.firma_nombre || r.persona || '');
+        setFirmaRut((prev) => prev || r.firma_rut || r.rut || '');
+        setComentarioPersonal((prev) => prev || r.comentario_personal || '');
         setErr('');
       })
       .catch((e) => setErr(e.message));
@@ -164,14 +173,25 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
     if (firmaRut.trim().length < 6) return setSignErr('Ingrese su RUT.');
     if (!firmaImg) return setSignErr('Dibuje su firma en el recuadro antes de confirmar.');
 
+    const esReenvio = ficha?.estado === 'en_revision_firma';
     setSaving(true); setSignErr('');
     try {
       const updated = await api(`/entregas-epp/${entregaId}/firmar`, {
         method: 'POST',
-        body: { firma_nombre: firmaNombre.trim(), firma_rut: firmaRut.trim(), firma_imagen: firmaImg },
+        body: {
+          firma_nombre: firmaNombre.trim(),
+          firma_rut: firmaRut.trim(),
+          firma_imagen: firmaImg,
+          ...(esReenvio || comentarioPersonal.trim() ? { comentario_personal: comentarioPersonal.trim() } : {}),
+        },
       });
       setFicha(updated);
-      toast.success(`Ficha de Entrega #${entregaId} firmada conforme`);
+      setFirmaImg('');
+      toast.success(
+        esReenvio
+          ? `Ficha de Entrega #${entregaId} corregida y reenviada a encargados`
+          : `Ficha de Entrega #${entregaId} firmada conforme`,
+      );
       notifyEntregasChanged();
       notifyRevisionesChanged();
       onSigned?.(updated);
@@ -182,6 +202,38 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
     }
   };
 
+  const enviarRevision = async (accion) => {
+    if (accion === 'en_revision_firma' && obsRevision.trim().length < 3) {
+      return setRevErr('Indique claramente la acción requerida para el personal.');
+    }
+    setRevSaving(true); setRevErr('');
+    try {
+      const updated = await api(`/entregas-epp/${entregaId}/revision`, {
+        method: 'PUT',
+        body: { accion, observacion_revision: obsRevision.trim() || undefined },
+      });
+      setFicha(updated);
+      setShowDevForm(false);
+      setObsRevision('');
+      toast.success(
+        accion === 'en_revision_firma'
+          ? `Ficha #${entregaId} devuelta a Revisión de Firma del personal`
+          : `Ficha #${entregaId} validada conforme`,
+      );
+      notifyEntregasChanged();
+      notifyRevisionesChanged();
+      onSigned?.(updated);
+    } catch (ex) {
+      setRevErr(ex.message);
+    } finally {
+      setRevSaving(false);
+    }
+  };
+
+  const esGestor = Boolean(user?.acceso_global && can('inventario_epp', 'modificar'));
+  const esFirmadaOValidada = ficha && (ficha.estado === 'firmada' || ficha.estado === 'validada');
+  const esEnRevision = ficha?.estado === 'en_revision_firma';
+
   return (
     <Modal
       title={ficha ? `Ficha de Entrega EPP N° ${ficha.id}` : `Ficha de Entrega EPP #${entregaId}`}
@@ -191,7 +243,7 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
         <>
           {ficha && (
             <button type="button" className="btn" onClick={() => openApiPdf(`/entregas-epp/${ficha.id}/pdf`)}>
-              <Icon name="fileText" size={14} /> {ficha.estado === 'firmada' ? 'Descargar PDF Firmado' : 'Ver PDF'}
+              <Icon name="fileText" size={14} /> {esFirmadaOValidada ? 'Descargar PDF Firmado' : 'Ver PDF'}
             </button>
           )}
           <button type="button" className="btn primary" onClick={() => close()}>Cerrar</button>
@@ -214,6 +266,17 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
           {ficha.observaciones && (
             <div className="info-banner" style={{ marginBottom: 12, fontSize: '0.84rem' }}>
               <b>Observaciones:</b> {ficha.observaciones}
+            </div>
+          )}
+
+          {esEnRevision && ficha.observacion_revision && (
+            <div className="sig-revision-alert" role="alert">
+              <div className="sig-revision-alert-head">
+                <Icon name="alert" size={16} />
+                <b>Acción Requerida — En Revisión de Firma</b>
+                {ficha.revisado_nombre && <span className="muted" style={{ fontSize: '0.78rem' }}>· Solicitado por {ficha.revisado_nombre}{ficha.fecha_revision ? ` (${ficha.fecha_revision})` : ''}</span>}
+              </div>
+              <p style={{ margin: '6px 0 0', fontSize: '0.86rem' }}>{ficha.observacion_revision}</p>
             </div>
           )}
 
@@ -254,32 +317,90 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
             </table>
           </div>
 
-          {ficha.estado === 'firmada' ? (
-            <div className="sig-verified-box">
-              <div className="sig-verified-head">
-                <Icon name="checkCircle" size={17} />
-                <b>Recepción Firmada Conforme</b>
-              </div>
-              <div className="sig-verified-body">
-                {ficha.firma_imagen && (
-                  <div className="sig-preview-frame">
-                    <img src={ficha.firma_imagen} alt={`Firma de ${ficha.firma_nombre}`} />
+          {esFirmadaOValidada ? (
+            <>
+              <div className="sig-verified-box">
+                <div className="sig-verified-head">
+                  <Icon name="checkCircle" size={17} />
+                  <b>{ficha.estado === 'validada' ? 'Documentación Firmada y Validada Conforme' : 'Recepción Firmada Conforme'}</b>
+                </div>
+                <div className="sig-verified-body">
+                  {ficha.firma_imagen && (
+                    <div className="sig-preview-frame">
+                      <img src={ficha.firma_imagen} alt={`Firma de ${ficha.firma_nombre}`} />
+                    </div>
+                  )}
+                  <div className="sig-verified-meta">
+                    <div><span className="muted">Nombre:</span> <b>{ficha.firma_nombre}</b></div>
+                    <div><span className="muted">RUT:</span> <b>{ficha.firma_rut}</b></div>
+                    <div><span className="muted">Fecha y Hora:</span> {ficha.fecha_firma}</div>
+                    {ficha.comentario_personal && (
+                      <div><span className="muted">Comentario del Personal:</span> {ficha.comentario_personal}</div>
+                    )}
+                    {ficha.estado === 'validada' && ficha.revisado_nombre && (
+                      <div><span className="muted">Validado Por:</span> <b>{ficha.revisado_nombre}</b>{ficha.fecha_revision ? ` (${ficha.fecha_revision})` : ''}</div>
+                    )}
                   </div>
-                )}
-                <div className="sig-verified-meta">
-                  <div><span className="muted">Nombre:</span> <b>{ficha.firma_nombre}</b></div>
-                  <div><span className="muted">RUT:</span> <b>{ficha.firma_rut}</b></div>
-                  <div><span className="muted">Fecha y Hora:</span> {ficha.fecha_firma}</div>
                 </div>
               </div>
-            </div>
+
+              {ficha.estado === 'firmada' && esGestor && (
+                <div className="sig-manager-box">
+                  <div className="sig-manager-head">
+                    <b>Revisión de Encargado</b>
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="btn sm"
+                        disabled={revSaving}
+                        onClick={() => { setShowDevForm((v) => !v); setRevErr(''); }}
+                      >
+                        <Icon name="alert" size={13} /> Devolver a Revisión de Firma
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        disabled={revSaving}
+                        onClick={() => enviarRevision('validada')}
+                      >
+                        <Icon name="check" size={13} /> Validar Conforme
+                      </button>
+                    </div>
+                  </div>
+                  {revErr && <div className="error" style={{ marginTop: 8 }}>{revErr}</div>}
+                  {showDevForm && (
+                    <div style={{ marginTop: 10 }}>
+                      <label>Acción Requerida para el Personal *</label>
+                      <textarea
+                        value={obsRevision}
+                        placeholder="Ej: Firma poco legible, corregir RUT o completar nombre y reenviar documentación…"
+                        onChange={(e) => setObsRevision(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
+                        <button type="button" className="btn sm" onClick={() => setShowDevForm(false)}>Cancelar</button>
+                        <button
+                          type="button"
+                          className="btn sm danger"
+                          disabled={revSaving || obsRevision.trim().length < 3}
+                          onClick={() => enviarRevision('en_revision_firma')}
+                        >
+                          {revSaving ? 'Enviando…' : 'Enviar a Revisión del Personal'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           ) : ficha.puede_firmar ? (
             <form onSubmit={submitFirma} className="sig-form-box">
               <h3 style={{ marginTop: 0, marginBottom: 6 }} className="heading-ico">
-                <Icon name="edit" size={16} /> Firma de Recepción Conforme
+                <Icon name="edit" size={16} /> {esEnRevision ? 'Corregir Firma y Reenviar a Encargados' : 'Firma de Recepción Conforme'}
               </h3>
               <p className="muted" style={{ fontSize: '0.8rem', marginTop: 0, marginBottom: 10 }}>
-                Declaro haber recibido conforme los elementos detallados en esta ficha, comprometiéndome a su correcto uso y cuidado.
+                {esEnRevision
+                  ? 'Realiza la corrección solicitada en tus datos o firma y vuelve a enviar la documentación a los encargados.'
+                  : 'Declaro haber recibido conforme los elementos detallados en esta ficha, comprometiéndome a su correcto uso y cuidado.'}
               </p>
               {signErr && <div className="error">{signErr}</div>}
               <div className="form-grid" style={{ marginBottom: 10 }}>
@@ -301,11 +422,25 @@ export function FichaEntregaModal({ entregaId, onSigned, onClose }) {
                     onChange={(e) => setFirmaRut(e.target.value)}
                   />
                 </div>
+                {esEnRevision && (
+                  <div className="full">
+                    <label>Comentario / Aclaración para los Encargados (Opcional)</label>
+                    <input
+                      value={comentarioPersonal}
+                      placeholder="Ej: RUT corregido y firma repetida conforme…"
+                      onChange={(e) => setComentarioPersonal(e.target.value)}
+                    />
+                  </div>
+                )}
               </div>
               <SignaturePad onChange={setFirmaImg} />
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
                 <button className="btn primary" disabled={saving}>
-                  {saving ? 'Registrando Firma…' : <><Icon name="check" size={14} /> Confirmar y Firmar Recepción</>}
+                  {saving
+                    ? 'Enviando…'
+                    : (esEnRevision
+                      ? <><Icon name="check" size={14} /> Corregir y Reenviar a Encargados</>
+                      : <><Icon name="check" size={14} /> Confirmar y Firmar Recepción</>)}
                 </button>
               </div>
             </form>
@@ -673,7 +808,9 @@ export function HistorialEntregasEppPanel({ onChanged, onEmitir }) {
         <select value={estado} onChange={(e) => setEstado(e.target.value)}>
           <option value="">Estado: todos</option>
           <option value="pendiente_firma">Pendiente de Firma</option>
+          <option value="en_revision_firma">En Revisión de Firma</option>
           <option value="firmada">Firmada</option>
+          <option value="validada">Validada</option>
         </select>
         {cuarteles.length > 1 && (
           <select value={cuartelId} onChange={(e) => setCuartelId(e.target.value)}>
@@ -726,10 +863,14 @@ export function HistorialEntregasEppPanel({ onChanged, onEmitir }) {
                 </td>
                 <td data-label="Estado"><Badge v={r.estado} /></td>
                 <td data-label="Firma">
-                  {r.estado === 'firmada' ? (
+                  {(r.estado === 'firmada' || r.estado === 'validada') ? (
                     <div style={{ fontSize: '0.78rem' }}>
                       <b>{r.firma_nombre}</b>
                       <div className="muted">{r.firma_rut} · {r.fecha_firma}</div>
+                    </div>
+                  ) : r.estado === 'en_revision_firma' ? (
+                    <div style={{ fontSize: '0.76rem', color: 'var(--danger)' }}>
+                      <b>Acción solicitada:</b> {r.observacion_revision || 'Corregir firma'}
                     </div>
                   ) : <span className="muted">Sin firmar</span>}
                 </td>
@@ -737,10 +878,10 @@ export function HistorialEntregasEppPanel({ onChanged, onEmitir }) {
                   <div className="actions" style={{ justifyContent: 'flex-end' }}>
                     <button
                       type="button"
-                      className={`btn sm${r.estado === 'pendiente_firma' ? ' primary' : ''}`}
+                      className={`btn sm${r.estado === 'pendiente_firma' || r.estado === 'en_revision_firma' ? ' primary' : ''}`}
                       onClick={() => setOpenId(r.id)}
                     >
-                      {r.estado === 'pendiente_firma' ? 'Ver / Firmar' : 'Ver'}
+                      {r.estado === 'firmada' ? 'Revisar / Validar' : (r.estado === 'validada' ? 'Ver' : 'Ver / Firmar')}
                     </button>
                     <button type="button" className="btn sm" onClick={() => openApiPdf(`/entregas-epp/${r.id}/pdf`)}>PDF</button>
                   </div>
@@ -788,8 +929,9 @@ export function MisEntregasEpp() {
     return () => window.removeEventListener('postura:entregas-changed', onEvt);
   }, [load]);
 
-  const pendientes = rows.filter((r) => r.estado === 'pendiente_firma').length;
-  const firmadas = rows.filter((r) => r.estado === 'firmada').length;
+  const pendientes = rows.filter((r) => r.estado === 'pendiente_firma' || r.estado === 'en_revision_firma').length;
+  const enRev = rows.filter((r) => r.estado === 'en_revision_firma').length;
+  const firmadas = rows.filter((r) => r.estado === 'firmada' || r.estado === 'validada').length;
 
   return (
     <>
@@ -805,15 +947,18 @@ export function MisEntregasEpp() {
 
       <div className="grid stats-compact" style={{ marginBottom: 14 }}>
         <div className="stat"><div className="n">{rows.length}</div><div className="l">Total Fichas</div></div>
-        <div className="stat"><div className="n" style={{ color: pendientes ? 'var(--ambar)' : 'var(--verde)' }}>{pendientes}</div><div className="l">Pendientes de Firma</div></div>
-        <div className="stat"><div className="n" style={{ color: 'var(--verde)' }}>{firmadas}</div><div className="l">Firmadas</div></div>
+        <div className="stat"><div className="n" style={{ color: pendientes ? 'var(--ambar)' : 'var(--verde)' }}>{pendientes}</div><div className="l">Requieren Acción</div></div>
+        {enRev > 0 && <div className="stat"><div className="n" style={{ color: 'var(--danger)' }}>{enRev}</div><div className="l">En Revisión de Firma</div></div>}
+        <div className="stat"><div className="n" style={{ color: 'var(--verde)' }}>{firmadas}</div><div className="l">Firmadas / Validadas</div></div>
       </div>
 
       <div className="filters">
         <select value={estado} onChange={(e) => setEstado(e.target.value)}>
           <option value="">Estado: todas</option>
+          <option value="en_revision_firma">En Revisión de Firma</option>
           <option value="pendiente_firma">Pendientes de Firma</option>
           <option value="firmada">Firmadas</option>
+          <option value="validada">Validadas</option>
         </select>
         {estado && <button type="button" className="btn sm" onClick={() => setEstado('')}>× Limpiar</button>}
       </div>
@@ -827,7 +972,7 @@ export function MisEntregasEpp() {
               <th>EPP / Prendas Recibidas</th>
               <th>Entregado Por</th>
               <th>Estado</th>
-              <th>Fecha Firma</th>
+              <th>Fecha Firma / Acción</th>
               <th />
             </tr>
           </thead>
@@ -845,15 +990,25 @@ export function MisEntregasEpp() {
                   {r.entregado_rol && <div className="muted" style={{ fontSize: '0.74rem' }}>{r.entregado_rol}</div>}
                 </td>
                 <td data-label="Estado"><Badge v={r.estado} /></td>
-                <td data-label="Fecha Firma">{r.fecha_firma || <span className="muted">Pendiente</span>}</td>
+                <td data-label="Fecha Firma / Acción">
+                  {r.estado === 'en_revision_firma' ? (
+                    <div style={{ fontSize: '0.78rem', color: 'var(--danger)' }}>
+                      <b>Acción requerida:</b> {r.observacion_revision || 'Corregir y reenviar firma'}
+                    </div>
+                  ) : (r.fecha_firma || <span className="muted">Pendiente</span>)}
+                </td>
                 <td className="actions-cell">
                   <div className="actions" style={{ justifyContent: 'flex-end' }}>
                     <button
                       type="button"
-                      className={`btn sm${r.estado === 'pendiente_firma' ? ' primary' : ''}`}
+                      className={`btn sm${r.estado === 'pendiente_firma' || r.estado === 'en_revision_firma' ? ' primary' : ''}`}
                       onClick={() => setOpenId(r.id)}
                     >
-                      {r.estado === 'pendiente_firma' ? <><Icon name="edit" size={13} /> Firmar Ficha</> : 'Ver Detalle'}
+                      {r.estado === 'en_revision_firma'
+                        ? <><Icon name="edit" size={13} /> Corregir y Reenviar</>
+                        : (r.estado === 'pendiente_firma'
+                          ? <><Icon name="edit" size={13} /> Firmar Ficha</>
+                          : 'Ver Detalle')}
                     </button>
                     <button type="button" className="btn sm" onClick={() => openApiPdf(`/entregas-epp/${r.id}/pdf`)}>PDF</button>
                   </div>

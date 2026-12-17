@@ -30,8 +30,12 @@ const LABELS_ES = {
   // Estados y tipos de revisión
   pendiente: 'Pendiente',
   pendiente_firma: 'Pendiente de Firma',
+  en_revision_firma: 'En Revisión de Firma',
   firmada: 'Firmada',
+  validada: 'Validada',
   firmar: 'Firmar',
+  reenviar_firma: 'Reenviar Firma',
+  revisar_firma: 'Revisar Firma',
   en_revision: 'En Revisión',
   revisado: 'Revisado',
   observado: 'Observado',

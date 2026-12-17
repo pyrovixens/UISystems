@@ -318,7 +318,12 @@ CREATE TABLE IF NOT EXISTS epp_entregas (
   firma_rut TEXT,
   firma_imagen TEXT,
   firmado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
-  fecha_firma TEXT
+  fecha_firma TEXT,
+  observacion_revision TEXT,
+  revisado_por BIGINT REFERENCES usuarios(id) ON DELETE SET NULL,
+  revisado_nombre TEXT,
+  fecha_revision TEXT,
+  comentario_personal TEXT
 );
 
 CREATE TABLE IF NOT EXISTS epp_entrega_items (
@@ -382,6 +387,7 @@ CREATE INDEX IF NOT EXISTS idx_epp_cuadratura_det_prenda ON epp_cuadratura_detal
 CREATE INDEX IF NOT EXISTS idx_epp_entregas_personal ON epp_entregas(personal_id);
 CREATE INDEX IF NOT EXISTS idx_epp_entregas_emisor ON epp_entregas(entregado_por);
 CREATE INDEX IF NOT EXISTS idx_epp_entregas_firmado ON epp_entregas(firmado_por);
+CREATE INDEX IF NOT EXISTS idx_epp_entregas_revisado ON epp_entregas(revisado_por);
 CREATE INDEX IF NOT EXISTS idx_epp_entregas_estado ON epp_entregas(estado);
 CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_entrega ON epp_entrega_items(entrega_id);
 CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_vestimenta ON epp_entrega_items(vestimenta_id);

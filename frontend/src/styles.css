@@ -437,10 +437,10 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
 .btn .ui-ico, .seg-btn .ui-ico, .view-btn .ui-ico, .quick-chip .ui-ico { opacity: 0.86; }
 .seg-btn, .view-btn, .quick-chip, .topbar-user, .caps-warn { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; }
 .topbar-user, .caps-warn { justify-content: flex-start; }
-.b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno, .b-ingreso, .b-devolucion, .b-firmada { background: var(--verde-bg); color: var(--verde); }
+.b-operativa, .b-conforme, .b-bueno, .b-ok, .b-cerrada, .b-baja, .b-crear, .b-revisado, .b-en_turno, .b-ingreso, .b-devolucion, .b-firmada, .b-validada { background: var(--verde-bg); color: var(--verde); }
 .b-nuevo, .b-entrega { background: var(--info-pill-bg); color: var(--info); }
 .b-con_observaciones, .b-regular, .b-media, .b-en_reparacion, .b-actualizar, .b-observado, .b-licencia, .b-bajo, .b-ajuste, .b-pendiente_firma { background: var(--ambar-bg); color: var(--ambar); }
-.b-fuera_de_servicio, .b-danado, .b-faltante, .b-critica, .b-abierta, .b-error, .b-pendiente, .b-sin_stock, .b-con_diferencias { background: var(--danger-bg); color: var(--danger); }
+.b-fuera_de_servicio, .b-danado, .b-faltante, .b-critica, .b-abierta, .b-error, .b-pendiente, .b-sin_stock, .b-con_diferencias, .b-en_revision_firma { background: var(--danger-bg); color: var(--danger); }
 .b-alta { background: var(--alta-bg); color: var(--alta); }
 .b-en_revision, .b-cuadratura, .b-chequeo, .b-ingreso_inventario, .b-ajuste_inventario, .b-importacion_inventario, .b-traslado_inventario, .b-vacaciones { background: var(--info-pill-bg); color: var(--info); }
 .b-fuera_de_faena { background: var(--panel-2); color: var(--gris); border: 1px solid var(--borde); }
@@ -2399,4 +2399,33 @@ tr.row-selected td { background: var(--accent-soft) !important; }
   .epp-item-col-main {
     grid-column: 1 / -1;
   }
+}
+
+.sig-revision-alert {
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border, var(--danger));
+  color: var(--danger);
+  border-radius: 10px;
+  padding: 0.75rem 0.95rem;
+  margin-bottom: 12px;
+}
+.sig-revision-alert-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.sig-manager-box {
+  margin-top: 12px;
+  padding: 0.8rem 0.95rem;
+  background: var(--panel-2);
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+}
+.sig-manager-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
 }
