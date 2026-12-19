@@ -5,7 +5,7 @@ import { useAuth } from '../auth.jsx';
 import { Badge, Modal, SearchInput, SearchSelect, useUi, useModalClose, useOptions, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { Prendas, isPrendaEpp } from './prendas.jsx';
-import { EmitirFichaEntregaModal, FichaEntregaModal, HistorialEntregasEppPanel } from './entregasEpp.jsx';
+import { EmitirFichaEntregaModal, FichaEntregaModal, HistorialEntregasEppPanel, HistorialRevisionPersonalPanel } from './entregasEpp.jsx';
 
 const normText = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const formatPrendaOpt = (p) => [p.nombre, [p.marca, p.modelo].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
@@ -780,6 +780,9 @@ export function InventarioEpp() {
         <button type="button" className={`tab${tab === 'fichas' ? ' active' : ''}`} onClick={() => setTab('fichas')}>
           Fichas de Entrega {pendientesFirma > 0 && <span className="pill-count" style={{ marginLeft: 4 }}>{pendientesFirma}</span>}
         </button>
+        <button type="button" className={`tab${tab === 'historial_personal' ? ' active' : ''}`} onClick={() => setTab('historial_personal')}>
+          Historial por Personal
+        </button>
         <button type="button" className={`tab${tab === 'entregas' ? ' active' : ''}`} onClick={() => setTab('entregas')}>
           Entregado a Personal ({r.total_entregado})
         </button>
@@ -914,6 +917,10 @@ export function InventarioEpp() {
           onChanged={reloadAll}
           onEmitir={() => setEntregaModal({ prenda_id: '', talla: '' })}
         />
+      )}
+
+      {tab === 'historial_personal' && (
+        <HistorialRevisionPersonalPanel onChanged={reloadAll} />
       )}
 
       {tab === 'entregas' && (

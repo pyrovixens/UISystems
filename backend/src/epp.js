@@ -910,6 +910,460 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     }));
   }));
 
+  // Helper reutilizable para construir el historial cronológico y consolidado de entregas por persona
+  const buildHistorialPersona = async (personalId, filters = {}) => {
+    const persona = await db.get(
+      `SELECT p.*, c.nombre AS cuartel
+       FROM personal p
+       LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE p.id = ?`,
+      personalId,
+    );
+    if (!persona) return null;
+
+    const { desde, hasta, linea, estado, q } = filters;
+    const itemRows = await db.all(
+      `SELECT ei.id AS item_id, ei.entrega_id, ei.vestimenta_id, ei.prenda_id,
+              ei.prenda, ei.linea, ei.marca, ei.talla, ei.modelo, ei.cantidad,
+              ei.fecha_vencimiento, ei.estado_item,
+              e.fecha_entrega, e.estado AS estado_entrega,
+              e.entregado_nombre, e.entregado_rol, e.observaciones,
+              e.firma_nombre, e.firma_rut, e.fecha_firma, e.comentario_personal,
+              e.revisado_nombre, e.fecha_revision, e.observacion_revision
+       FROM epp_entrega_items ei
+       JOIN epp_entregas e ON e.id = ei.entrega_id
+       WHERE e.personal_id = ?
+       ORDER BY COALESCE(e.fecha_entrega, '') DESC, e.id DESC, ei.id ASC`,
+      personalId,
+    );
+
+    // También incluir entregas históricas en vestimenta sin ficha asociada (para no perder trazabilidad)
+    const legacyRows = await db.all(
+      `SELECT v.id AS vestimenta_id, v.prenda_id, pr.nombre AS prenda, pr.tipo AS linea,
+              pr.marca, v.talla, COALESCE(v.modelo, pr.modelo) AS modelo, v.cantidad,
+              v.fecha_entrega, v.fecha_vencimiento, v.estado AS estado_item
+       FROM vestimenta v
+       JOIN prendas pr ON pr.id = v.prenda_id
+       WHERE v.personal_id = ?
+         AND NOT EXISTS (SELECT 1 FROM epp_entrega_items ei WHERE ei.vestimenta_id = v.id)
+       ORDER BY COALESCE(v.fecha_entrega, '') DESC, v.id DESC`,
+      personalId,
+    );
+
+    const allEvents = [
+      ...itemRows.map((r) => ({
+        key: `ei-${r.item_id}`,
+        entrega_id: r.entrega_id,
+        vestimenta_id: r.vestimenta_id,
+        prenda_id: r.prenda_id,
+        fecha_entrega: r.fecha_entrega || '',
+        prenda: r.prenda,
+        linea: r.linea || null,
+        marca: r.marca || null,
+        talla: r.talla || null,
+        modelo: r.modelo || null,
+        cantidad: Number(r.cantidad) || 1,
+        fecha_vencimiento: r.fecha_vencimiento || null,
+        estado_item: r.estado_item || 'bueno',
+        estado_entrega: r.estado_entrega,
+        entregado_nombre: r.entregado_nombre || null,
+        entregado_rol: r.entregado_rol || null,
+        observaciones: r.observaciones || null,
+        firma_nombre: r.firma_nombre || null,
+        firma_rut: r.firma_rut || null,
+        fecha_firma: r.fecha_firma || null,
+        comentario_personal: r.comentario_personal || null,
+        revisado_nombre: r.revisado_nombre || null,
+        fecha_revision: r.fecha_revision || null,
+        observacion_revision: r.observacion_revision || null,
+      })),
+      ...legacyRows.map((r) => ({
+        key: `v-${r.vestimenta_id}`,
+        entrega_id: null,
+        vestimenta_id: r.vestimenta_id,
+        prenda_id: r.prenda_id,
+        fecha_entrega: r.fecha_entrega || '',
+        prenda: r.prenda,
+        linea: r.linea || null,
+        marca: r.marca || null,
+        talla: r.talla || null,
+        modelo: r.modelo || null,
+        cantidad: Number(r.cantidad) || 1,
+        fecha_vencimiento: r.fecha_vencimiento || null,
+        estado_item: r.estado_item || 'bueno',
+        estado_entrega: 'registro_historico',
+        entregado_nombre: null,
+        entregado_rol: null,
+        observaciones: null,
+        firma_nombre: null,
+        firma_rut: null,
+        fecha_firma: null,
+        comentario_personal: null,
+        revisado_nombre: null,
+        fecha_revision: null,
+        observacion_revision: null,
+      })),
+    ];
+
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const qNorm = norm(q);
+    const lineaNorm = norm(linea);
+
+    const cronologia = allEvents.filter((ev) => {
+      const f = String(ev.fecha_entrega || '').slice(0, 10);
+      if (desde && (!f || f < desde)) return false;
+      if (hasta && (!f || f > hasta)) return false;
+      if (lineaNorm && norm(ev.linea) !== lineaNorm) return false;
+      if (estado && ev.estado_entrega !== estado) return false;
+      if (qNorm) {
+        const hay = norm([ev.prenda, ev.linea, ev.marca, ev.modelo, ev.talla, ev.entregado_nombre, ev.revisado_nombre, ev.observaciones, ev.entrega_id ? `#${ev.entrega_id}` : ''].join(' '));
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    }).sort((a, b) => String(b.fecha_entrega || '').localeCompare(String(a.fecha_entrega || '')) || (Number(b.entrega_id || 0) - Number(a.entrega_id || 0)));
+
+    // Resumen acumulado por prenda / EPP entregado durante el período
+    const byPrenda = new Map();
+    const fichasMap = new Map();
+    let total_unidades = 0;
+    let primera_entrega = null;
+    let ultima_entrega = null;
+
+    for (const ev of cronologia) {
+      total_unidades += ev.cantidad;
+      const f = String(ev.fecha_entrega || '').slice(0, 10);
+      if (f) {
+        if (!primera_entrega || f < primera_entrega) primera_entrega = f;
+        if (!ultima_entrega || f > ultima_entrega) ultima_entrega = f;
+      }
+      if (ev.entrega_id && !fichasMap.has(ev.entrega_id)) {
+        fichasMap.set(ev.entrega_id, {
+          id: ev.entrega_id,
+          fecha_entrega: ev.fecha_entrega,
+          estado: ev.estado_entrega,
+          entregado_nombre: ev.entregado_nombre,
+          entregado_rol: ev.entregado_rol,
+          firma_nombre: ev.firma_nombre,
+          firma_rut: ev.firma_rut,
+          fecha_firma: ev.fecha_firma,
+          revisado_nombre: ev.revisado_nombre,
+          fecha_revision: ev.fecha_revision,
+          observacion_revision: ev.observacion_revision,
+          unidades: 0,
+          items_count: 0,
+        });
+      }
+      if (ev.entrega_id) {
+        const fg = fichasMap.get(ev.entrega_id);
+        fg.unidades += ev.cantidad;
+        fg.items_count += 1;
+      }
+
+      const esEpp = isPrendaEpp(ev.linea);
+      const detalle = esEpp ? (ev.modelo || '') : (ev.talla || '');
+      const pk = `${norm(ev.prenda)}|${norm(ev.linea)}|${norm(detalle)}`;
+      if (!byPrenda.has(pk)) {
+        byPrenda.set(pk, {
+          prenda: ev.prenda,
+          linea: ev.linea || null,
+          marca: ev.marca || null,
+          detalle: detalle || null,
+          es_epp: esEpp,
+          entregas_count: 0,
+          unidades_total: 0,
+          primera_entrega: f || null,
+          ultima_entrega: f || null,
+          ultimo_vencimiento: ev.fecha_vencimiento || null,
+        });
+      }
+      const pg = byPrenda.get(pk);
+      pg.entregas_count += 1;
+      pg.unidades_total += ev.cantidad;
+      if (f && (!pg.primera_entrega || f < pg.primera_entrega)) pg.primera_entrega = f;
+      if (f && (!pg.ultima_entrega || f > pg.ultima_entrega)) {
+        pg.ultima_entrega = f;
+        if (ev.fecha_vencimiento) pg.ultimo_vencimiento = ev.fecha_vencimiento;
+      }
+    }
+
+    const fichas = [...fichasMap.values()];
+    const resumen_por_prenda = [...byPrenda.values()].sort(
+      (a, b) => (b.unidades_total - a.unidades_total) || String(b.ultima_entrega || '').localeCompare(String(a.ultima_entrega || '')),
+    );
+
+    const totales = {
+      total_fichas: fichas.length,
+      total_registros: cronologia.length,
+      total_unidades,
+      tipos_distintos: resumen_por_prenda.length,
+      primera_entrega,
+      ultima_entrega,
+      pendientes_firma: fichas.filter((x) => x.estado === 'pendiente_firma').length,
+      en_revision_firma: fichas.filter((x) => x.estado === 'en_revision_firma').length,
+      firmadas_por_revisar: fichas.filter((x) => x.estado === 'firmada').length,
+      validadas: fichas.filter((x) => x.estado === 'validada').length,
+    };
+
+    return {
+      persona: {
+        id: persona.id,
+        nombre: persona.nombre,
+        apellido: persona.apellido || '',
+        nombre_completo: `${persona.nombre} ${persona.apellido || ''}`.trim(),
+        rut: persona.rut || null,
+        rango: persona.rango || null,
+        cargo: persona.cargo || null,
+        cuartel_id: persona.cuartel_id || null,
+        cuartel: persona.cuartel || null,
+        telefono: persona.telefono || null,
+        email: persona.email || null,
+      },
+      totales,
+      resumen_por_prenda,
+      cronologia,
+      fichas,
+    };
+  };
+
+  // Historial general de revisión de entregas agrupado por personal (Admin / Supervisor / ADC)
+  api.get('/entregas-epp/historial-personal', ...guard('leer'), wrap(async (req, res) => {
+    const desde = req.query.desde ? String(req.query.desde).slice(0, 10) : '';
+    const hasta = req.query.hasta ? String(req.query.hasta).slice(0, 10) : '';
+    const cuartelId = req.query.cuartel_id ? Number(req.query.cuartel_id) : null;
+    const linea = req.query.linea ? String(req.query.linea).trim() : '';
+    const estado = req.query.estado ? String(req.query.estado).trim() : '';
+    const q = req.query.q ? String(req.query.q).trim() : '';
+
+    const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    const qNorm = norm(q);
+    const lineaNorm = norm(linea);
+
+    const entregaItems = await db.all(
+      `SELECT e.id AS entrega_id, e.personal_id, e.fecha_entrega, e.estado AS estado_entrega,
+              ei.prenda, ei.linea, ei.cantidad,
+              p.nombre, p.apellido, p.rut, p.rango, p.cargo, p.cuartel_id, p.activo,
+              c.nombre AS cuartel
+       FROM epp_entrega_items ei
+       JOIN epp_entregas e ON e.id = ei.entrega_id
+       JOIN personal p ON p.id = e.personal_id
+       LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       ORDER BY COALESCE(e.fecha_entrega, '') DESC, e.id DESC`,
+    );
+
+    const legacyItems = await db.all(
+      `SELECT NULL AS entrega_id, v.personal_id, v.fecha_entrega, 'registro_historico' AS estado_entrega,
+              pr.nombre AS prenda, pr.tipo AS linea, v.cantidad,
+              p.nombre, p.apellido, p.rut, p.rango, p.cargo, p.cuartel_id, p.activo,
+              c.nombre AS cuartel
+       FROM vestimenta v
+       JOIN prendas pr ON pr.id = v.prenda_id
+       JOIN personal p ON p.id = v.personal_id
+       LEFT JOIN cuarteles c ON c.id = p.cuartel_id
+       WHERE NOT EXISTS (SELECT 1 FROM epp_entrega_items ei WHERE ei.vestimenta_id = v.id)
+       ORDER BY COALESCE(v.fecha_entrega, '') DESC, v.id DESC`,
+    );
+
+    const byPers = new Map();
+    const globalFichas = new Map(); // entrega_id -> estado_entrega
+    let total_items_entregados = 0;
+    let total_unidades_entregadas = 0;
+
+    for (const r of [...entregaItems, ...legacyItems]) {
+      if (cuartelId && Number(r.cuartel_id) !== cuartelId) continue;
+      const f = String(r.fecha_entrega || '').slice(0, 10);
+      if (desde && (!f || f < desde)) continue;
+      if (hasta && (!f || f > hasta)) continue;
+      if (lineaNorm && norm(r.linea) !== lineaNorm) continue;
+      if (estado && r.estado_entrega !== estado) continue;
+      const personaNombre = `${r.nombre || ''} ${r.apellido || ''}`.trim();
+      if (qNorm) {
+        const hay = norm([personaNombre, r.rut, r.cargo, r.rango, r.cuartel, r.prenda, r.linea].join(' '));
+        if (!hay.includes(qNorm)) continue;
+      }
+
+      const cant = Number(r.cantidad) || 1;
+      total_items_entregados += 1;
+      total_unidades_entregadas += cant;
+      if (r.entrega_id && !globalFichas.has(r.entrega_id)) {
+        globalFichas.set(r.entrega_id, r.estado_entrega);
+      }
+
+      if (!byPers.has(r.personal_id)) {
+        byPers.set(r.personal_id, {
+          personal_id: r.personal_id,
+          persona: personaNombre,
+          rut: r.rut || null,
+          rango: r.rango || null,
+          cargo: r.cargo || null,
+          cuartel_id: r.cuartel_id || null,
+          cuartel: r.cuartel || null,
+          activo: r.activo,
+          _fichas: new Map(),
+          _prendas: new Map(),
+          total_registros: 0,
+          total_unidades: 0,
+          primera_entrega: f || null,
+          ultima_entrega: f || null,
+        });
+      }
+      const g = byPers.get(r.personal_id);
+      g.total_registros += 1;
+      g.total_unidades += cant;
+      if (f && (!g.primera_entrega || f < g.primera_entrega)) g.primera_entrega = f;
+      if (f && (!g.ultima_entrega || f > g.ultima_entrega)) g.ultima_entrega = f;
+      if (r.entrega_id && !g._fichas.has(r.entrega_id)) {
+        g._fichas.set(r.entrega_id, r.estado_entrega);
+      }
+      const prevCant = g._prendas.get(r.prenda) || 0;
+      g._prendas.set(r.prenda, prevCant + cant);
+    }
+
+    const personas = [...byPers.values()]
+      .map(({ _fichas, _prendas, ...rest }) => {
+        const estados = [..._fichas.values()];
+        const topPrendas = [..._prendas.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'));
+        const prendas_resumen = topPrendas.slice(0, 4).map(([nom, cnt]) => `${nom} (${cnt})`).join(', ')
+          + (topPrendas.length > 4 ? ` +${topPrendas.length - 4}` : '');
+        return {
+          ...rest,
+          total_fichas: _fichas.size,
+          pendientes_firma: estados.filter((s) => s === 'pendiente_firma').length,
+          en_revision_firma: estados.filter((s) => s === 'en_revision_firma').length,
+          firmadas_por_revisar: estados.filter((s) => s === 'firmada').length,
+          validadas: estados.filter((s) => s === 'validada').length,
+          prendas_resumen,
+        };
+      })
+      .sort((a, b) => String(b.ultima_entrega || '').localeCompare(String(a.ultima_entrega || '')) || a.persona.localeCompare(b.persona, 'es'));
+
+    const allEst = [...globalFichas.values()];
+    const resumen = {
+      total_personal: personas.length,
+      total_fichas: globalFichas.size,
+      total_items_entregados,
+      total_unidades_entregadas,
+      pendientes_firma: allEst.filter((s) => s === 'pendiente_firma').length,
+      en_revision_firma: allEst.filter((s) => s === 'en_revision_firma').length,
+      firmadas_por_revisar: allEst.filter((s) => s === 'firmada').length,
+      validadas: allEst.filter((s) => s === 'validada').length,
+    };
+
+    res.json({ resumen, personas });
+  }));
+
+  api.get('/entregas-epp/historial-personal/:personalId', wrap(async (req, res) => {
+    const pid = Number(req.params.personalId);
+    if (!Number.isInteger(pid) || pid <= 0) throw fail(400, 'Identificador de personal inválido');
+    const isGlobal = !!req.user?.acceso_global;
+    const isOwn = req.user?.personal_id && Number(req.user.personal_id) === pid;
+    if (!isGlobal && !isOwn) {
+      throw fail(403, 'Acceso restringido: solo Administrador, Supervisor, ADC o el propio integrante pueden revisar este historial.');
+    }
+    const data = await buildHistorialPersona(pid, {
+      desde: req.query.desde ? String(req.query.desde).slice(0, 10) : '',
+      hasta: req.query.hasta ? String(req.query.hasta).slice(0, 10) : '',
+      linea: req.query.linea ? String(req.query.linea).trim() : '',
+      estado: req.query.estado ? String(req.query.estado).trim() : '',
+      q: req.query.q ? String(req.query.q).trim() : '',
+    });
+    if (!data) throw fail(404, 'Personal no encontrado');
+    res.json(data);
+  }));
+
+  const handleHistorialPersonaPdf = wrap(async (req, res) => {
+    const pid = Number(req.params.personalId);
+    if (!Number.isInteger(pid) || pid <= 0) throw fail(400, 'Identificador de personal inválido');
+    const isGlobal = !!req.user?.acceso_global;
+    const isOwn = req.user?.personal_id && Number(req.user.personal_id) === pid;
+    if (!isGlobal && !isOwn) {
+      throw fail(403, 'Acceso restringido para exportar este historial.');
+    }
+    const desde = req.query.desde ? String(req.query.desde).slice(0, 10) : '';
+    const hasta = req.query.hasta ? String(req.query.hasta).slice(0, 10) : '';
+    const data = await buildHistorialPersona(pid, {
+      desde,
+      hasta,
+      linea: req.query.linea ? String(req.query.linea).trim() : '',
+      estado: req.query.estado ? String(req.query.estado).trim() : '',
+      q: req.query.q ? String(req.query.q).trim() : '',
+    });
+    if (!data) throw fail(404, 'Personal no encontrado');
+
+    const { persona: p, totales: t, resumen_por_prenda, cronologia } = data;
+    const estadoTxt = {
+      validada: 'Validada',
+      firmada: 'Firmada',
+      en_revision_firma: 'En Revisión',
+      pendiente_firma: 'Pend. Firma',
+      registro_historico: 'Histórico',
+    };
+    const periodo = (desde || hasta)
+      ? `${desde || 'Inicio'} a ${hasta || 'Hoy'}`
+      : (t.primera_entrega ? `${t.primera_entrega} a ${t.ultima_entrega}` : 'Sin registros');
+
+    pdfResponse(res, `historial-entregas-${p.id}.pdf`, `Historial de Revisión de Entregas · ${p.nombre_completo}`, (doc) => {
+      kv(doc, [
+        ['Personal', `${p.nombre_completo} · RUT: ${p.rut || '-'}`],
+        ['Rango / Cargo / Cuartel', `${p.rango || '-'} · ${p.cargo || '-'} · ${p.cuartel || '-'}`],
+        ['Período consultado', periodo],
+        ['Resumen acumulado', `${t.total_unidades} unidad(es) en ${t.total_registros} entrega(s) · ${t.total_fichas} ficha(s) (${t.validadas} validadas, ${t.firmadas_por_revisar} firmadas, ${t.pendientes_firma + t.en_revision_firma} pendientes)`],
+      ]);
+
+      if (resumen_por_prenda.length) {
+        doc.font('Helvetica-Bold').fontSize(10).text('Resumen Acumulado por Prenda / EPP').moveDown(0.3);
+        table(doc, [
+          { header: 'Prenda / EPP', key: 'prenda_txt', width: 175 },
+          { header: 'Línea', key: 'linea', width: 80 },
+          { header: 'Modelo / Talla', key: 'detalle', width: 95 },
+          { header: 'Entregas', key: 'entregas_count', width: 55 },
+          { header: 'Total Unid.', key: 'unidades_total', width: 65 },
+          { header: 'Primera', key: 'primera_entrega', width: 70 },
+          { header: 'Última', key: 'ultima_entrega', width: 70 },
+        ], resumen_por_prenda.map((x) => ({
+          ...x,
+          prenda_txt: [x.prenda, x.marca].filter(Boolean).join(' · '),
+          linea: x.linea || '-',
+          detalle: x.detalle || '-',
+          primera_entrega: x.primera_entrega || '-',
+          ultima_entrega: x.ultima_entrega || '-',
+        })));
+      }
+
+      doc.font('Helvetica-Bold').fontSize(10).text('Detalle Cronológico de Entregas y Revisión').moveDown(0.3);
+      table(doc, [
+        { header: 'Fecha', key: 'fecha_entrega', width: 62 },
+        { header: 'Folio', key: 'folio', width: 42 },
+        { header: 'Prenda / EPP', key: 'prenda_txt', width: 135 },
+        { header: 'Mod. / Talla', key: 'var_txt', width: 78 },
+        { header: 'Cant.', key: 'cantidad', width: 32 },
+        { header: 'Entregado por', key: 'entregado_nombre', width: 92 },
+        { header: 'Estado Rev.', key: 'est_txt', width: 68 },
+        { header: 'Firma / Revisor', key: 'rev_txt', width: 145 },
+      ], cronologia.map((ev) => {
+        const esEpp = isPrendaEpp(ev.linea);
+        return {
+          ...ev,
+          fecha_entrega: ev.fecha_entrega || '-',
+          folio: ev.entrega_id ? `#${ev.entrega_id}` : 'Hist.',
+          prenda_txt: [ev.prenda, ev.marca].filter(Boolean).join(' · '),
+          var_txt: esEpp ? (ev.modelo || '-') : (ev.talla || '-'),
+          entregado_nombre: ev.entregado_nombre || '-',
+          est_txt: estadoTxt[ev.estado_entrega] || ev.estado_entrega,
+          rev_txt: [
+            ev.fecha_firma ? `Firmó ${ev.fecha_firma.slice(0, 10)}` : null,
+            ev.revisado_nombre ? `Rev: ${ev.revisado_nombre}` : null,
+            ev.observacion_revision ? `Obs: ${ev.observacion_revision}` : null,
+          ].filter(Boolean).join(' · ') || '-',
+        };
+      }));
+      firmas(doc, ['Revisor (Supervisor / ADC)', 'Conforme Personal']);
+    }, { landscape: true });
+  });
+
+  if (pdfBrandMw) api.get('/entregas-epp/historial-personal/:personalId/pdf', pdfBrandMw, handleHistorialPersonaPdf);
+  else api.get('/entregas-epp/historial-personal/:personalId/pdf', handleHistorialPersonaPdf);
+
   api.get('/entregas-epp/:id', wrap(async (req, res) => {
     const row = await db.get(
       `SELECT e.*,

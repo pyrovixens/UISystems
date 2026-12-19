@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, openPdf } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, SearchSelect, useModalClose, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
-import { FichasPersonalTab } from './entregasEpp.jsx';
+import { FichasPersonalTab, DetalleHistorialPersonalModal } from './entregasEpp.jsx';
 
 function ModalCancelBtn({ label = 'Cancelar' }) {
   const close = useModalClose();
@@ -1439,6 +1439,7 @@ export function PersonalFicha() {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [editVest, setEditVest] = useState(null);
+  const [showHistorial, setShowHistorial] = useState(false);
 
   const load = useCallback(() => {
     api(`/personal/${id}/ficha`).then((r) => { setData(r); setErr(''); }).catch((e) => setErr(e.message));
@@ -1502,6 +1503,11 @@ export function PersonalFicha() {
               onClick={() => setEditVest({ cantidad: 1, estado: 'nuevo', fecha_entrega: todayIso() })}
             >
               + Entregar Prenda
+            </button>
+          )}
+          {puedeVerFichasEntrega && (
+            <button type="button" className="btn" onClick={() => setShowHistorial(true)}>
+              <Icon name="clock" size={14} /> Historial de Entregas
             </button>
           )}
           {can('reportes') && (
@@ -1626,6 +1632,14 @@ export function PersonalFicha() {
           showPersonal={false}
           onSave={saveVest}
           onClose={() => setEditVest(null)}
+        />
+      )}
+      {showHistorial && (
+        <DetalleHistorialPersonalModal
+          personalId={p.id}
+          personaNombre={nombrePersona(p)}
+          onChanged={load}
+          onClose={() => setShowHistorial(false)}
         />
       )}
     </>

@@ -1241,4 +1241,41 @@ test('flujo completo', async (t) => {
   assert.equal(Buffer.from(pdfImpGen.data).subarray(0, 4).toString(), '%PDF');
   const xlsxImpGen = await call('/excel/implementos/exportar', { token: freshToken });
   assert.equal(xlsxImpGen.status, 200);
+
+  // ---------- Historial de Revisión de Entregas por Personal ----------
+  // Usuario normal NO puede ver el listado global por personal (403)
+  assert.equal((await call('/entregas-epp/historial-personal', { token: loginA.token })).status, 403);
+
+  // Supervisor/ADC/Admin consulta historial global agrupado por persona
+  const histGlobal = await call('/entregas-epp/historial-personal', { token: st });
+  assert.equal(histGlobal.status, 200);
+  assert.ok(histGlobal.data.resumen.total_personal >= 2);
+  const histPersA = histGlobal.data.personas.find((x) => x.personal_id === persA.id);
+  assert.ok(histPersA);
+  assert.ok(histPersA.total_unidades >= 2);
+  assert.ok(histPersA.validadas >= 1);
+  assert.ok(histPersA.prendas_resumen.length > 0);
+
+  // Detalle cronológico + acumulado por prenda de persA
+  const detHistA = await call(`/entregas-epp/historial-personal/${persA.id}`, { token: st });
+  assert.equal(detHistA.status, 200);
+  assert.ok(detHistA.data.cronologia.length >= 2);
+  assert.ok(detHistA.data.resumen_por_prenda.length >= 1);
+  assert.ok(detHistA.data.totales.total_unidades >= 2);
+
+  // Aislamiento: persA puede ver su propio historial pero NO el de persB (403)
+  assert.equal((await call(`/entregas-epp/historial-personal/${persA.id}`, { token: loginA.token })).status, 200);
+  assert.equal((await call(`/entregas-epp/historial-personal/${persB.id}`, { token: loginA.token })).status, 403);
+
+  // Filtro de rango de fechas futuro devuelve 0 registros
+  const detFut = await call(`/entregas-epp/historial-personal/${persA.id}?desde=2099-01-01`, { token: st });
+  assert.equal(detFut.status, 200);
+  assert.equal(detFut.data.cronologia.length, 0);
+
+  // PDF del historial de entregas por personal (accesible por supervisor y por el propio usuario, bloqueado para otros)
+  const pdfHistSup = await call(`/entregas-epp/historial-personal/${persA.id}/pdf`, { token: st });
+  assert.equal(pdfHistSup.status, 200);
+  assert.equal(Buffer.from(pdfHistSup.data).subarray(0, 4).toString(), '%PDF');
+  assert.equal((await call(`/entregas-epp/historial-personal/${persA.id}/pdf`, { token: loginA.token })).status, 200);
+  assert.equal((await call(`/entregas-epp/historial-personal/${persB.id}/pdf`, { token: loginA.token })).status, 403);
 });

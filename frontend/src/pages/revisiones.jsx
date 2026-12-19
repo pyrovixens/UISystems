@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, openPdf, notifyRevisionesChanged } from '../api.js';
 import { Badge, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
+import { HistorialRevisionPersonalPanel } from './entregasEpp.jsx';
 import { useAuth } from '../auth.jsx';
 
 const TIPOS = [
@@ -19,11 +20,19 @@ const TIPO_LABEL = Object.fromEntries(TIPOS);
 const PRIORIDADES = ['critica', 'alta', 'media', 'baja'];
 
 export function Revisiones() {
-  const { can } = useAuth();
+  const { user, can } = useAuth();
   const { toast, confirm } = useUi();
   const isSupervisor = can('revisiones', 'modificar');
   const canReview = isSupervisor;
+  const canHistorialEntregas = Boolean(user?.acceso_global);
   const [searchParams, setSearchParams] = useSearchParams();
+  const vista = (canHistorialEntregas && searchParams.get('vista') === 'entregas') ? 'entregas' : 'escalamientos';
+  const setVista = (v) => {
+    const next = new URLSearchParams(searchParams);
+    if (v === 'entregas') next.set('vista', 'entregas');
+    else next.delete('vista');
+    setSearchParams(next, { replace: true });
+  };
   const unidades = useOptions(isSupervisor ? 'unidades' : null, (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
 
   const [rows, setRows] = useState([]);
@@ -120,12 +129,31 @@ export function Revisiones() {
     <>
       <div className="page-head">
         <h1>
-          {isSupervisor ? 'Revisión de Supervisor' : 'En Revisión por Supervisor'}
-          <span className="muted" style={{ fontSize: '0.9rem', fontWeight: 400 }}>({rows.length})</span>
+          {vista === 'entregas'
+            ? 'Historial de Revisión de Entregas por Personal'
+            : (isSupervisor ? 'Revisión de Supervisor' : 'En Revisión por Supervisor')}
+          {vista !== 'entregas' && (
+            <span className="muted" style={{ fontSize: '0.9rem', fontWeight: 400 }}>({rows.length})</span>
+          )}
         </h1>
       </div>
 
-      {isSupervisor && resumen && (
+      {canHistorialEntregas && (
+        <div className="tabs" style={{ marginBottom: 14 }}>
+          <button type="button" className={`tab${vista === 'escalamientos' ? ' active' : ''}`} onClick={() => setVista('escalamientos')}>
+            Escalamientos Operativos
+          </button>
+          <button type="button" className={`tab${vista === 'entregas' ? ' active' : ''}`} onClick={() => setVista('entregas')}>
+            <Icon name="clock" size={14} /> Historial de Entregas por Personal
+          </button>
+        </div>
+      )}
+
+      {vista === 'entregas' && canHistorialEntregas ? (
+        <HistorialRevisionPersonalPanel />
+      ) : (
+        <>
+          {isSupervisor && resumen && (
         <div className="grid stats-compact" style={{ marginBottom: 14 }}>
           <button type="button" className="stat link" style={{ textAlign: 'left', cursor: 'pointer' }} onClick={() => setFilter('estado', 'pendiente')}>
             <div className="n" style={{ color: 'var(--danger)' }}>{resumen.pendiente}</div>
@@ -258,6 +286,8 @@ export function Revisiones() {
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
 
       {sel && (

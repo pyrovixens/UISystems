@@ -34,6 +34,7 @@ const LABELS_ES = {
   en_revision_firma: 'En Revisión de Firma',
   firmada: 'Firmada',
   validada: 'Validada',
+  registro_historico: 'Registro Histórico',
   firmar: 'Firmar',
   reenviar_firma: 'Reenviar Firma',
   revisar_firma: 'Revisar Firma',

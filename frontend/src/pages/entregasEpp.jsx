@@ -1236,3 +1236,497 @@ export function MisEntregasEpp() {
     </>
   );
 }
+
+// ===================== Helpers de Rango de Fechas =====================
+const isoOffsetDays = (days) => {
+  const d = new Date(Date.now() + days * 86400000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+const startOfYearIso = () => `${new Date().getFullYear()}-01-01`;
+
+// ===================== Modal Detalle de Historial de Entregas por Persona =====================
+export function DetalleHistorialPersonalModal({
+  personalId,
+  personaNombre = '',
+  initialDesde = '',
+  initialHasta = '',
+  onChanged,
+  onClose,
+}) {
+  const [data, setData] = useState(null);
+  const [lineas, setLineas] = useState([]);
+  const [tab, setTab] = useState('cronologia'); // cronologia | acumulado
+  const [desde, setDesde] = useState(initialDesde || '');
+  const [hasta, setHasta] = useState(initialHasta || '');
+  const [linea, setLinea] = useState('');
+  const [estado, setEstado] = useState('');
+  const [q, setQ] = useState('');
+  const [err, setErr] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [openFicha, setOpenFicha] = useState(null); // { id, view }
+
+  useEffect(() => {
+    api('/prendas/tipos', { silent: true }).then((r) => setLineas(r.lineas || [])).catch(() => {});
+  }, []);
+
+  const buildQs = useCallback(() => {
+    return new URLSearchParams(
+      Object.entries({ desde, hasta, linea, estado, q }).filter(([, v]) => v),
+    ).toString();
+  }, [desde, hasta, linea, estado, q]);
+
+  const load = useCallback(() => {
+    const qs = buildQs();
+    api(`/entregas-epp/historial-personal/${personalId}${qs ? `?${qs}` : ''}`)
+      .then((res) => { setData(res); setErr(''); })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
+  }, [personalId, buildQs]);
+
+  useEffect(() => {
+    const t = setTimeout(load, q ? 180 : 0);
+    return () => clearTimeout(t);
+  }, [load, q]);
+
+  useEffect(() => {
+    const onEvt = () => load();
+    window.addEventListener('postura:entregas-changed', onEvt);
+    return () => window.removeEventListener('postura:entregas-changed', onEvt);
+  }, [load]);
+
+  const p = data?.persona;
+  const t = data?.totales;
+  const pdfPath = `/entregas-epp/historial-personal/${personalId}/pdf${buildQs() ? `?${buildQs()}` : ''}`;
+
+  const setRango = (tipoRango) => {
+    if (tipoRango === 'todo') { setDesde(''); setHasta(''); }
+    else if (tipoRango === '30d') { setDesde(isoOffsetDays(-30)); setHasta(todayIso()); }
+    else if (tipoRango === '6m') { setDesde(isoOffsetDays(-180)); setHasta(todayIso()); }
+    else if (tipoRango === 'anio') { setDesde(startOfYearIso()); setHasta(todayIso()); }
+  };
+
+  return (
+    <>
+      <Modal
+        title={`Historial de Entregas · ${p?.nombre_completo || personaNombre || 'Personal'}`}
+        large
+        onClose={onClose}
+        footer={(close) => (
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => openApiPdf(pdfPath, `historial-entregas-${personalId}.pdf`)}
+            >
+              <Icon name="fileText" size={14} /> Ver PDF Historial
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => downloadApiPdf(pdfPath, `historial-entregas-${personalId}.pdf`)}
+            >
+              <Icon name="download" size={14} /> Descargar PDF
+            </button>
+            <button type="button" className="btn primary" onClick={() => close()}>Cerrar</button>
+          </>
+        )}
+      >
+        {err && <div className="error">{err}</div>}
+        {loading && !data && <p className="muted">Cargando historial de entregas…</p>}
+
+        {data && p && t && (
+          <>
+            <div className="card" style={{ marginBottom: 12, padding: '10px 14px' }}>
+              <div className="meta-grid">
+                <div className="meta-item"><div className="k">Personal</div><div className="v"><b>{p.nombre_completo}</b></div></div>
+                <div className="meta-item"><div className="k">RUT</div><div className="v">{p.rut || '-'}</div></div>
+                <div className="meta-item"><div className="k">Rango / Cargo</div><div className="v">{[p.rango, p.cargo].filter(Boolean).join(' · ') || '-'}</div></div>
+                <div className="meta-item"><div className="k">Cuartel</div><div className="v">{p.cuartel || '-'}</div></div>
+              </div>
+            </div>
+
+            <div className="grid stats-compact" style={{ marginBottom: 12 }}>
+              <div className="stat"><div className="n">{t.total_unidades}</div><div className="l">Unidades Entregadas</div></div>
+              <div className="stat"><div className="n">{t.total_fichas}</div><div className="l">Fichas Emitidas</div></div>
+              <div className="stat"><div className="n" style={{ color: 'var(--verde)' }}>{t.validadas}</div><div className="l">Validadas</div></div>
+              <div className="stat"><div className="n" style={{ color: t.firmadas_por_revisar ? 'var(--info)' : undefined }}>{t.firmadas_por_revisar}</div><div className="l">Firmadas · Por Revisar</div></div>
+              <div className="stat"><div className="n" style={{ color: (t.pendientes_firma + t.en_revision_firma) ? 'var(--ambar)' : undefined }}>{t.pendientes_firma + t.en_revision_firma}</div><div className="l">Pend. / En Revisión</div></div>
+            </div>
+
+            <div className="quick-strip" style={{ marginBottom: 10 }}>
+              <button type="button" className={`quick-chip${!desde && !hasta ? ' active' : ''}`} onClick={() => setRango('todo')}>Todo el tiempo</button>
+              <button type="button" className={`quick-chip${desde === startOfYearIso() ? ' active' : ''}`} onClick={() => setRango('anio')}>Este año</button>
+              <button type="button" className={`quick-chip${desde === isoOffsetDays(-180) ? ' active' : ''}`} onClick={() => setRango('6m')}>Últimos 6 meses</button>
+              <button type="button" className={`quick-chip${desde === isoOffsetDays(-30) ? ' active' : ''}`} onClick={() => setRango('30d')}>Últimos 30 días</button>
+            </div>
+
+            <div className="filters" style={{ marginBottom: 10 }}>
+              <SearchInput placeholder="Buscar prenda, modelo, folio o revisor…" value={q} onChange={setQ} />
+              <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} title="Desde" aria-label="Desde" />
+              <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} title="Hasta" aria-label="Hasta" />
+              {lineas.length > 0 && (
+                <select value={linea} onChange={(e) => setLinea(e.target.value)}>
+                  <option value="">Línea: todas</option>
+                  {lineas.map((l) => <option key={l.id} value={l.nombre}>{l.nombre}</option>)}
+                </select>
+              )}
+              <select value={estado} onChange={(e) => setEstado(e.target.value)}>
+                <option value="">Estado: todos</option>
+                <option value="firmada">Firmada (Por Revisar)</option>
+                <option value="validada">Validada</option>
+                <option value="pendiente_firma">Pendiente de Firma</option>
+                <option value="en_revision_firma">En Revisión de Firma</option>
+                <option value="registro_historico">Registro Histórico</option>
+              </select>
+              {(desde || hasta || linea || estado || q) && (
+                <button type="button" className="btn sm" onClick={() => { setDesde(''); setHasta(''); setLinea(''); setEstado(''); setQ(''); }}>× Limpiar</button>
+              )}
+            </div>
+
+            <div className="tabs" style={{ marginBottom: 10 }}>
+              <button type="button" className={`tab${tab === 'cronologia' ? ' active' : ''}`} onClick={() => setTab('cronologia')}>
+                Línea de Tiempo ({data.cronologia.length})
+              </button>
+              <button type="button" className={`tab${tab === 'acumulado' ? ' active' : ''}`} onClick={() => setTab('acumulado')}>
+                Acumulado por Prenda / EPP ({data.resumen_por_prenda.length})
+              </button>
+            </div>
+
+            {tab === 'cronologia' && (
+              <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                <table className="responsive">
+                  <thead>
+                    <tr>
+                      <th>Fecha</th>
+                      <th>Folio</th>
+                      <th>Prenda / EPP</th>
+                      <th>Mod. / Talla</th>
+                      <th>Cant.</th>
+                      <th>Entregado Por</th>
+                      <th>Estado / Revisión</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.cronologia.map((ev) => {
+                      const esEpp = isPrendaEpp(ev.linea);
+                      return (
+                        <tr key={ev.key}>
+                          <td data-label="Fecha" style={{ whiteSpace: 'nowrap' }}>{ev.fecha_entrega || '-'}</td>
+                          <td data-label="Folio">
+                            {ev.entrega_id ? <b>#{ev.entrega_id}</b> : <span className="muted">Hist.</span>}
+                          </td>
+                          <td data-label="Prenda / EPP">
+                            <b>{ev.prenda}</b>
+                            <div className="muted" style={{ fontSize: '0.74rem' }}>
+                              {[ev.linea, ev.marca, ev.fecha_vencimiento ? `Vence ${ev.fecha_vencimiento}` : null].filter(Boolean).join(' · ') || '-'}
+                            </div>
+                          </td>
+                          <td data-label="Mod. / Talla">{esEpp ? (ev.modelo || '-') : (ev.talla || '-')}</td>
+                          <td data-label="Cant."><b>{ev.cantidad}</b></td>
+                          <td data-label="Entregado Por">
+                            {ev.entregado_nombre || <span className="muted">-</span>}
+                            {ev.entregado_rol && <div className="muted" style={{ fontSize: '0.73rem' }}>{ev.entregado_rol}</div>}
+                          </td>
+                          <td data-label="Estado / Revisión">
+                            <Badge v={ev.estado_entrega} />
+                            {ev.revisado_nombre && (
+                              <div className="muted" style={{ fontSize: '0.73rem', marginTop: 2 }}>
+                                Rev: {ev.revisado_nombre}{ev.fecha_revision ? ` (${ev.fecha_revision.slice(0, 10)})` : ''}
+                              </div>
+                            )}
+                            {ev.observacion_revision && (
+                              <div style={{ fontSize: '0.73rem', color: 'var(--danger)', marginTop: 2 }}>
+                                Obs: {ev.observacion_revision}
+                              </div>
+                            )}
+                          </td>
+                          <td className="actions-cell">
+                            {ev.entrega_id && (
+                              <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  onClick={() => setOpenFicha({ id: ev.entrega_id, view: 'detalle' })}
+                                >
+                                  {ev.estado_entrega === 'firmada' ? 'Revisar' : 'Ficha'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  title="Ver PDF firmado"
+                                  onClick={() => setOpenFicha({ id: ev.entrega_id, view: 'pdf' })}
+                                >
+                                  <Icon name="eye" size={13} />
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {!data.cronologia.length && (
+                      <tr><td colSpan={8} className="empty-cell muted">No se registran entregas para los filtros seleccionados.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {tab === 'acumulado' && (
+              <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                <table className="responsive">
+                  <thead>
+                    <tr>
+                      <th>Prenda / EPP</th>
+                      <th>Línea</th>
+                      <th>Modelo / Talla</th>
+                      <th>Entregas</th>
+                      <th>Total Unidades</th>
+                      <th>Primera Entrega</th>
+                      <th>Última Entrega</th>
+                      <th>Último Venc.</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.resumen_por_prenda.map((it) => (
+                      <tr key={`${it.prenda}-${it.linea}-${it.detalle}`}>
+                        <td data-label="Prenda / EPP">
+                          <b>{it.prenda}</b>
+                          {it.marca && <div className="muted" style={{ fontSize: '0.74rem' }}>{it.marca}</div>}
+                        </td>
+                        <td data-label="Línea">{it.linea || '-'}</td>
+                        <td data-label="Modelo / Talla">{it.detalle || '-'}</td>
+                        <td data-label="Entregas">{it.entregas_count}</td>
+                        <td data-label="Total Unidades"><b>{it.unidades_total}</b></td>
+                        <td data-label="Primera">{it.primera_entrega || '-'}</td>
+                        <td data-label="Última"><b>{it.ultima_entrega || '-'}</b></td>
+                        <td data-label="Último Venc.">{it.ultimo_vencimiento || <span className="muted">No aplica</span>}</td>
+                      </tr>
+                    ))}
+                    {!data.resumen_por_prenda.length && (
+                      <tr><td colSpan={8} className="empty-cell muted">Sin prendas entregadas en el período consultado.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </Modal>
+
+      {openFicha && (
+        <FichaEntregaModal
+          entregaId={openFicha.id}
+          initialView={openFicha.view}
+          onSigned={() => { load(); onChanged?.(); }}
+          onClose={() => setOpenFicha(null)}
+        />
+      )}
+    </>
+  );
+}
+
+// ===================== Panel Historial de Revisión de Entregas por Personal =====================
+export function HistorialRevisionPersonalPanel({ onChanged }) {
+  const cuarteles = useOptions('cuarteles', (r) => r.nombre);
+  const [lineas, setLineas] = useState([]);
+  const [data, setData] = useState({ resumen: null, personas: [] });
+  const [q, setQ] = useState('');
+  const [cuartelId, setCuartelId] = useState('');
+  const [linea, setLinea] = useState('');
+  const [estado, setEstado] = useState('');
+  const [desde, setDesde] = useState('');
+  const [hasta, setHasta] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [selPersona, setSelPersona] = useState(null); // { id, nombre }
+
+  useEffect(() => {
+    api('/prendas/tipos', { silent: true }).then((r) => setLineas(r.lineas || [])).catch(() => {});
+  }, []);
+
+  const buildQs = useCallback(() => {
+    return new URLSearchParams(
+      Object.entries({ q, cuartel_id: cuartelId, linea, estado, desde, hasta }).filter(([, v]) => v),
+    ).toString();
+  }, [q, cuartelId, linea, estado, desde, hasta]);
+
+  const load = useCallback(() => {
+    const qs = buildQs();
+    api(`/entregas-epp/historial-personal${qs ? `?${qs}` : ''}`)
+      .then((res) => { setData(res); setErr(''); })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
+  }, [buildQs]);
+
+  useEffect(() => {
+    const t = setTimeout(load, q ? 180 : 0);
+    return () => clearTimeout(t);
+  }, [load, q]);
+
+  useEffect(() => {
+    const onEvt = () => load();
+    window.addEventListener('postura:entregas-changed', onEvt);
+    return () => window.removeEventListener('postura:entregas-changed', onEvt);
+  }, [load]);
+
+  const setRango = (tipoRango) => {
+    if (tipoRango === 'todo') { setDesde(''); setHasta(''); }
+    else if (tipoRango === '30d') { setDesde(isoOffsetDays(-30)); setHasta(todayIso()); }
+    else if (tipoRango === '6m') { setDesde(isoOffsetDays(-180)); setHasta(todayIso()); }
+    else if (tipoRango === 'anio') { setDesde(startOfYearIso()); setHasta(todayIso()); }
+  };
+
+  const r = data.resumen;
+  const personas = data.personas || [];
+  const hasFilters = !!(q || cuartelId || linea || estado || desde || hasta);
+
+  return (
+    <>
+      <div className="info-banner" style={{ marginBottom: 12 }}>
+        Consulta consolidada por integrante del personal para auditar <b>qué prendas y EPP se han entregado durante el tiempo</b>, cuántas unidades acumula cada persona y el estado de firma y revisión de sus respaldos.
+      </div>
+
+      {err && <div className="error">{err}</div>}
+
+      {r && (
+        <div className="grid stats-compact" style={{ marginBottom: 12 }}>
+          <div className="stat"><div className="n">{r.total_personal}</div><div className="l">Personal con Entregas</div></div>
+          <div className="stat"><div className="n">{r.total_unidades_entregadas}</div><div className="l">Unidades Entregadas</div></div>
+          <div className="stat"><div className="n">{r.total_fichas}</div><div className="l">Fichas Emitidas</div></div>
+          <div className="stat"><div className="n" style={{ color: r.firmadas_por_revisar ? 'var(--info)' : undefined }}>{r.firmadas_por_revisar}</div><div className="l">Firmadas · Por Revisar</div></div>
+          <div className="stat"><div className="n" style={{ color: 'var(--verde)' }}>{r.validadas}</div><div className="l">Validadas</div></div>
+        </div>
+      )}
+
+      <div className="quick-strip" style={{ marginBottom: 10 }}>
+        <button type="button" className={`quick-chip${!desde && !hasta ? ' active' : ''}`} onClick={() => setRango('todo')}>Todo el tiempo</button>
+        <button type="button" className={`quick-chip${desde === startOfYearIso() ? ' active' : ''}`} onClick={() => setRango('anio')}>Este año</button>
+        <button type="button" className={`quick-chip${desde === isoOffsetDays(-180) ? ' active' : ''}`} onClick={() => setRango('6m')}>Últimos 6 meses</button>
+        <button type="button" className={`quick-chip${desde === isoOffsetDays(-30) ? ' active' : ''}`} onClick={() => setRango('30d')}>Últimos 30 días</button>
+      </div>
+
+      <div className="filters">
+        <SearchInput placeholder="Buscar personal, RUT, cargo o prenda entregada…" value={q} onChange={setQ} />
+        <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} title="Desde fecha" aria-label="Desde fecha" />
+        <input type="date" value={hasta} onChange={(e) => setHasta(e.target.value)} title="Hasta fecha" aria-label="Hasta fecha" />
+        {cuarteles.length > 1 && (
+          <select value={cuartelId} onChange={(e) => setCuartelId(e.target.value)}>
+            <option value="">Cuartel: todos</option>
+            {cuarteles.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          </select>
+        )}
+        {lineas.length > 0 && (
+          <select value={linea} onChange={(e) => setLinea(e.target.value)}>
+            <option value="">Línea: todas</option>
+            {lineas.map((l) => <option key={l.id} value={l.nombre}>{l.nombre}</option>)}
+          </select>
+        )}
+        <select value={estado} onChange={(e) => setEstado(e.target.value)}>
+          <option value="">Estado revisión: todos</option>
+          <option value="firmada">Firmada (Por Revisar)</option>
+          <option value="validada">Validada</option>
+          <option value="pendiente_firma">Pendiente de Firma</option>
+          <option value="en_revision_firma">En Revisión de Firma</option>
+        </select>
+        {hasFilters && (
+          <button type="button" className="btn sm" onClick={() => { setQ(''); setCuartelId(''); setLinea(''); setEstado(''); setDesde(''); setHasta(''); }}>
+            × Limpiar
+          </button>
+        )}
+      </div>
+
+      <div className="table-wrap">
+        <table className="responsive">
+          <thead>
+            <tr>
+              <th>Personal</th>
+              <th>Cuartel</th>
+              <th>Período de Entregas</th>
+              <th>Qué se Ha Entregado (Acumulado)</th>
+              <th>Estado de Revisión</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {personas.map((p) => {
+              const pdfQs = new URLSearchParams(Object.entries({ desde, hasta, linea, estado }).filter(([, v]) => v)).toString();
+              const pdfPath = `/entregas-epp/historial-personal/${p.personal_id}/pdf${pdfQs ? `?${pdfQs}` : ''}`;
+              return (
+                <tr key={p.personal_id}>
+                  <td data-label="Personal">
+                    <b>{p.persona}</b>
+                    <div className="muted" style={{ fontSize: '0.75rem' }}>
+                      {[p.rut, p.rango, p.cargo].filter(Boolean).join(' · ') || '-'}
+                    </div>
+                  </td>
+                  <td data-label="Cuartel">{p.cuartel || '-'}</td>
+                  <td data-label="Período" style={{ whiteSpace: 'nowrap' }}>
+                    {p.ultima_entrega ? (
+                      <>
+                        <div><b>Última:</b> {p.ultima_entrega}</div>
+                        {p.primera_entrega && p.primera_entrega !== p.ultima_entrega && (
+                          <div className="muted" style={{ fontSize: '0.74rem' }}>Desde: {p.primera_entrega}</div>
+                        )}
+                      </>
+                    ) : <span className="muted">-</span>}
+                  </td>
+                  <td data-label="Entregado">
+                    <div>{p.prendas_resumen || '-'}</div>
+                    <div className="muted" style={{ fontSize: '0.74rem' }}>
+                      <b>{p.total_unidades}</b> unidad(es) en {p.total_registros} registro(s) · {p.total_fichas} ficha(s)
+                    </div>
+                  </td>
+                  <td data-label="Revisión">
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {p.validadas > 0 && <span className="badge b-validada">{p.validadas} validada{p.validadas === 1 ? '' : 's'}</span>}
+                      {p.firmadas_por_revisar > 0 && <span className="badge b-firmada">{p.firmadas_por_revisar} por revisar</span>}
+                      {p.en_revision_firma > 0 && <span className="badge b-en_revision_firma">{p.en_revision_firma} en revisión</span>}
+                      {p.pendientes_firma > 0 && <span className="badge b-pendiente_firma">{p.pendientes_firma} pend. firma</span>}
+                      {p.total_fichas === 0 && <span className="badge">Registro histórico</span>}
+                    </div>
+                  </td>
+                  <td className="actions-cell">
+                    <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="btn sm primary"
+                        onClick={() => setSelPersona({ id: p.personal_id, nombre: p.persona })}
+                      >
+                        <Icon name="clock" size={13} /> Ver Historial
+                      </button>
+                      <button
+                        type="button"
+                        className="btn sm"
+                        title="Descargar PDF del historial completo"
+                        onClick={() => downloadApiPdf(pdfPath, `historial-entregas-${p.personal_id}.pdf`)}
+                      >
+                        <Icon name="download" size={13} /> PDF
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!loading && !personas.length && (
+              <tr><td colSpan={6} className="empty-cell muted">No hay entregas registradas para los filtros seleccionados.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {selPersona && (
+        <DetalleHistorialPersonalModal
+          personalId={selPersona.id}
+          personaNombre={selPersona.nombre}
+          initialDesde={desde}
+          initialHasta={hasta}
+          onChanged={() => { load(); onChanged?.(); }}
+          onClose={() => setSelPersona(null)}
+        />
+      )}
+    </>
+  );
+}
