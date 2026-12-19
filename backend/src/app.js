@@ -697,6 +697,126 @@ export function createApp() {
     res.status(201).json({ ok: true, creados: ids.length, ids, fichas });
   }));
 
+  // ---------- Cambio masivo de postura / edición en lote de dotaciones ----------
+  api.put('/dotaciones/masivo', can('dotaciones', 'modificar'), wrap(async (req, res) => {
+    const ids = Array.isArray(req.body.ids)
+      ? [...new Set(req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+      : [];
+    if (!ids.length) throw fail(400, 'Seleccione al menos una persona en dotación');
+
+    const patch = {};
+    if ('turno' in req.body) {
+      const t = String(req.body.turno || '').trim();
+      if (!t) throw fail(400, 'Seleccione un turno válido');
+      patch.turno = t;
+    }
+    if ('cuartel_id' in req.body) {
+      if (req.body.cuartel_id == null || req.body.cuartel_id === '') {
+        patch.cuartel_id = null;
+      } else {
+        const cidVal = Number(req.body.cuartel_id);
+        if (!Number.isInteger(cidVal) || cidVal <= 0) throw fail(400, 'Cuartel inválido');
+        const cRow = await db.get('SELECT id FROM cuarteles WHERE id = ?', cidVal);
+        if (!cRow) throw fail(404, 'Cuartel de destino no encontrado');
+        patch.cuartel_id = cidVal;
+      }
+    }
+    if ('unidad_id' in req.body) {
+      if (req.body.unidad_id == null || req.body.unidad_id === '') {
+        patch.unidad_id = null;
+      } else {
+        const uidVal = Number(req.body.unidad_id);
+        if (!Number.isInteger(uidVal) || uidVal <= 0) throw fail(400, 'Máquina / unidad inválida');
+        const uRow = await db.get('SELECT id, cuartel_id FROM unidades WHERE id = ?', uidVal);
+        if (!uRow) throw fail(404, 'Máquina / unidad de destino no encontrada');
+        await assertUnidadInScope(req.user, uidVal);
+        patch.unidad_id = uidVal;
+        if (!('cuartel_id' in patch) && uRow.cuartel_id && !scopeCuartel(req.user)) {
+          patch.cuartel_id = Number(uRow.cuartel_id);
+        }
+      }
+    }
+    if ('funcion' in req.body) {
+      patch.funcion = req.body.funcion == null ? null : (String(req.body.funcion).trim() || null);
+    }
+    if ('clave' in req.body) {
+      patch.clave = req.body.clave == null ? null : (String(req.body.clave).trim() || null);
+    }
+    if ('estado_faena' in req.body) {
+      if (!puedeVerEstadoDotacion(req.user)) {
+        throw fail(403, 'Solo Administrador, Supervisor o ADC pueden modificar el estado de faena.');
+      }
+      const ef = String(req.body.estado_faena || '').trim();
+      if (!ESTADOS_FAENA_VALIDOS.includes(ef)) throw fail(400, 'Estado de faena inválido');
+      patch.estado_faena = ef;
+    }
+
+    const cid = scopeCuartel(req.user);
+    if (cid) {
+      if ('cuartel_id' in patch && patch.cuartel_id !== cid) {
+        throw fail(403, 'Acceso restringido: solo puedes gestionar dotaciones de tu cuartel asignado.');
+      }
+      patch.cuartel_id = cid;
+    }
+
+    const keys = Object.keys(patch);
+    if (!keys.length) throw fail(400, 'Indique al menos un cambio a aplicar');
+
+    // Validar que todos los registros existan y pertenezcan al ámbito del usuario
+    const ph = ids.map(() => '?').join(',');
+    const rows = await db.all(
+      `SELECT d.id, COALESCE(d.cuartel_id, u.cuartel_id, p.cuartel_id) AS cid
+       FROM dotaciones d
+       LEFT JOIN unidades u ON u.id = d.unidad_id
+       JOIN personal p ON p.id = d.personal_id
+       WHERE d.id IN (${ph})`,
+      ...ids,
+    );
+    if (rows.length !== ids.length) throw fail(404, 'Uno o más registros de dotación no existen');
+    if (cid && rows.some((r) => Number(r.cid) !== cid)) {
+      throw fail(403, 'Acceso restringido: solo puedes modificar dotaciones de tu cuartel asignado.');
+    }
+
+    const setClause = keys.map((k) => `${k} = ?`).join(', ');
+    const vals = Object.values(patch);
+    await tx(async () => {
+      await db.run(`UPDATE dotaciones SET ${setClause} WHERE id IN (${ph})`, ...vals, ...ids);
+    });
+
+    await audit(req.user, 'modificar_masivo', 'dotaciones', null, { ids, actualizados: ids.length, cambios: patch });
+    res.json({ ok: true, actualizados: ids.length, cambios: patch });
+  }));
+
+  api.post('/dotaciones/eliminar-masivo', can('dotaciones', 'borrar'), wrap(async (req, res) => {
+    const ids = Array.isArray(req.body.ids)
+      ? [...new Set(req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+      : [];
+    if (!ids.length) throw fail(400, 'Seleccione al menos un registro para eliminar');
+
+    const ph = ids.map(() => '?').join(',');
+    const cid = scopeCuartel(req.user);
+    if (cid) {
+      const rows = await db.all(
+        `SELECT d.id, COALESCE(d.cuartel_id, u.cuartel_id, p.cuartel_id) AS cid
+         FROM dotaciones d
+         LEFT JOIN unidades u ON u.id = d.unidad_id
+         JOIN personal p ON p.id = d.personal_id
+         WHERE d.id IN (${ph})`,
+        ...ids,
+      );
+      if (rows.some((r) => Number(r.cid) !== cid)) {
+        throw fail(403, 'Acceso restringido: solo puedes eliminar dotaciones de tu cuartel asignado.');
+      }
+    }
+
+    const deleted = await tx(async () => {
+      const r = await db.run(`DELETE FROM dotaciones WHERE id IN (${ph})`, ...ids);
+      return r.changes || 0;
+    });
+    await audit(req.user, 'borrar_masivo', 'dotaciones', null, { ids, eliminados: deleted });
+    res.json({ ok: true, eliminados: deleted });
+  }));
+
   // ---------- CRUD genérico ----------
   for (const [name, cfg] of Object.entries(RESOURCES)) {
     const alias = cfg.alias;

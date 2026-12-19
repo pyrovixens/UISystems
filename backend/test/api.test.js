@@ -1110,4 +1110,64 @@ test('flujo completo', async (t) => {
   assert.equal(catDel.data.reasignados, 1);
   const poleaAfter = (await call('/implementos?categoria=otro', { token: freshToken })).data.find((i) => i.nombre === 'Polea Doble Rescate');
   assert.ok(poleaAfter);
+
+  // ---------- Multi-selección y Cambio Masivo de Postura en Dotaciones ----------
+  const dotAll = (await call('/dotaciones', { token: freshToken })).data;
+  assert.ok(dotAll.length >= 2);
+  const dotIds = dotAll.slice(0, 2).map((d) => d.id);
+
+  // Usuario sin permiso de modificar dotaciones recibe 403
+  assert.equal((await call('/dotaciones/masivo', {
+    method: 'PUT', token: loginA.token,
+    body: { ids: dotIds, turno: 'Turno B' },
+  })).status, 403);
+
+  // Sin cambios especificados -> 400
+  assert.equal((await call('/dotaciones/masivo', {
+    method: 'PUT', token: freshToken,
+    body: { ids: dotIds },
+  })).status, 400);
+
+  // Cambio masivo de postura (Turno, Máquina, Estado de Faena y Función)
+  const unitsAll = (await call('/unidades', { token: freshToken })).data;
+  const r1Unit = unitsAll.find((u) => u.codigo === 'R-1') || unitsAll[0];
+  const bulkDot = await call('/dotaciones/masivo', {
+    method: 'PUT', token: freshToken,
+    body: {
+      ids: dotIds,
+      turno: 'Turno B',
+      unidad_id: r1Unit.id,
+      estado_faena: 'Fuera de Faena',
+      funcion: 'Brigadista Maquinista',
+      clave: 'Bravo 12',
+    },
+  });
+  assert.equal(bulkDot.status, 200);
+  assert.equal(bulkDot.data.actualizados, 2);
+
+  const dotAfter = (await call('/dotaciones', { token: freshToken })).data.filter((d) => dotIds.includes(d.id));
+  assert.equal(dotAfter.length, 2);
+  for (const d of dotAfter) {
+    assert.equal(d.turno, 'Turno B');
+    assert.equal(d.unidad_id, r1Unit.id);
+    assert.equal(d.estado_faena, 'Fuera de Faena');
+    assert.equal(d.funcion, 'Brigadista Maquinista');
+    assert.equal(d.clave, 'Bravo 12');
+  }
+
+  // Eliminación masiva en dotaciones (crea 2 registros temporales y los elimina en lote)
+  const dTmp1 = (await call('/dotaciones', {
+    method: 'POST', token: freshToken,
+    body: { personal_id: persA.id, turno: 'Turno A', funcion: 'Brigadista' },
+  })).data;
+  const dTmp2 = (await call('/dotaciones', {
+    method: 'POST', token: freshToken,
+    body: { personal_id: persB.id, turno: 'Turno A', funcion: 'Brigadista' },
+  })).data;
+  const delBulkDot = await call('/dotaciones/eliminar-masivo', {
+    method: 'POST', token: freshToken,
+    body: { ids: [dTmp1.id, dTmp2.id] },
+  });
+  assert.equal(delBulkDot.status, 200);
+  assert.equal(delBulkDot.data.eliminados, 2);
 });

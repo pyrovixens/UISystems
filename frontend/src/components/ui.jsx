@@ -80,6 +80,8 @@ const LABELS_ES = {
   logout_inactividad: 'Cierre por Inactividad',
   login_bloqueado: 'Acceso Bloqueado',
   traslado_masivo: 'Traslado Masivo',
+  modificar_masivo: 'Modificación Masiva',
+  borrar_masivo: 'Eliminación Masiva',
   importar_excel: 'Importar Excel',
   cambiar_password: 'Cambiar Contraseña',
   // Módulos
@@ -535,7 +537,7 @@ export function FormModal({ title, fields, initial, onSave, onClose }) {
  * Página CRUD genérica controlada por permisos.
  * props: resource, modulo, title, columns[{key,label,render}], fields[], filters[], rowActions(row), headerActions, defaults
  */
-export function CrudPage({ resource, modulo = resource, title, columns, fields, filters = [], rowActions, headerActions, defaults = {}, refreshKey = 0, isLocked }) {
+export function CrudPage({ resource, modulo = resource, title, columns, fields, filters = [], rowActions, headerActions, defaults = {}, refreshKey = 0, isLocked, selectable = false, renderBulkBar }) {
   const { can } = useAuth();
   const { toast, confirm } = useUi();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -543,6 +545,7 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
   const [err, setErr] = useState('');
   const [edit, setEdit] = useState(null);
   const [q, setQ] = useState(() => searchParams.get('q') || '');
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
 
   const fv = Object.fromEntries(filters.map((f) => [f.name, searchParams.get(f.name) || '']));
   const fvKey = JSON.stringify(fv);
@@ -561,7 +564,16 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
   const load = useCallback(() => {
     const params = JSON.parse(fvKey);
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
-    api(`/${resource}${qs ? '?' + qs : ''}`).then((r) => { setRows(r); setErr(''); }).catch((e) => setErr(e.message));
+    api(`/${resource}${qs ? '?' + qs : ''}`).then((r) => {
+      setRows(r);
+      setErr('');
+      setSelectedIds((prev) => {
+        if (!prev.size) return prev;
+        const valid = new Set(r.map((x) => x.id));
+        const next = new Set([...prev].filter((id) => valid.has(id)));
+        return next.size === prev.size ? prev : next;
+      });
+    }).catch((e) => setErr(e.message));
   }, [resource, fvKey, refreshKey]);
   useEffect(load, [load]);
 
@@ -586,6 +598,27 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
   };
 
   const filtered = q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q.toLowerCase())) : rows;
+  const selectableRows = selectable ? filtered.filter((r) => !isLocked?.(r)) : [];
+  const selectedRows = selectable ? rows.filter((r) => selectedIds.has(r.id)) : [];
+  const allVisibleSelected = selectable && selectableRows.length > 0 && selectableRows.every((r) => selectedIds.has(r.id));
+
+  const toggleSelect = (id) => setSelectedIds((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds((s) => {
+        const n = new Set(s);
+        selectableRows.forEach((r) => n.delete(r.id));
+        return n;
+      });
+    } else {
+      setSelectedIds((s) => new Set([...s, ...selectableRows.map((r) => r.id)]));
+    }
+  };
+  const clearSelection = () => setSelectedIds(new Set());
 
   return (
     <>
@@ -605,29 +638,68 @@ export function CrudPage({ resource, modulo = resource, title, columns, fields, 
           : <FilterSelect key={f.name} f={f} value={fv[f.name]} onChange={(v) => setFilter(f.name, v)} />))}
         {hasFilters && <button type="button" className="btn sm" onClick={clearFilters}>× Limpiar</button>}
       </div>
+      {selectable && selectedRows.length > 0 && renderBulkBar?.({
+        selectedRows,
+        allVisibleSelected,
+        visibleCount: selectableRows.length,
+        toggleSelectAll,
+        clearSelection,
+        reload: load,
+      })}
       <div className="table-wrap">
         <table className="responsive">
-          <thead><tr>{columns.map((c) => <th key={c.key}>{c.label}</th>)}<th /></tr></thead>
+          <thead>
+            <tr>
+              {selectable && (
+                <th style={{ width: 34 }}>
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    title="Seleccionar todos los visibles"
+                    aria-label="Seleccionar todos los visibles"
+                  />
+                </th>
+              )}
+              {columns.map((c) => <th key={c.key}>{c.label}</th>)}
+              <th />
+            </tr>
+          </thead>
           <tbody>
-            {filtered.map((r) => (
-              <tr key={r.id}>
-                {columns.map((c) => <td key={c.key} data-label={c.label}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
-                <td className="actions-cell">
-                  <div className="actions" style={{ justifyContent: 'flex-end' }}>
-                    {rowActions?.(r, load)}
-                    {isLocked?.(r) ? (
-                      <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
-                    ) : (
-                      <>
-                        {can(modulo, 'modificar') && <button className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
-                        {can(modulo, 'borrar') && <button className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
-                      </>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {!filtered.length && <tr><td colSpan={columns.length + 1} className="empty-cell muted">Sin registros</td></tr>}
+            {filtered.map((r) => {
+              const locked = !!isLocked?.(r);
+              const checked = selectable && selectedIds.has(r.id);
+              return (
+                <tr key={r.id} className={checked ? 'row-selected' : undefined}>
+                  {selectable && (
+                    <td data-label="Sel.">
+                      <input
+                        type="checkbox"
+                        disabled={locked}
+                        checked={checked}
+                        onChange={() => toggleSelect(r.id)}
+                        aria-label={`Seleccionar registro ${r.id}`}
+                      />
+                    </td>
+                  )}
+                  {columns.map((c) => <td key={c.key} data-label={c.label}>{c.render ? c.render(r) : (r[c.key] ?? '-')}</td>)}
+                  <td className="actions-cell">
+                    <div className="actions" style={{ justifyContent: 'flex-end' }}>
+                      {rowActions?.(r, load)}
+                      {locked ? (
+                        <span className="badge b-en_revision"><Icon name="lock" size={12} /> En Revisión</span>
+                      ) : (
+                        <>
+                          {can(modulo, 'modificar') && <button className="btn sm" onClick={() => setEdit(r)}>Editar</button>}
+                          {can(modulo, 'borrar') && <button className="btn sm danger" onClick={() => del(r)}>× Borrar</button>}
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {!filtered.length && <tr><td colSpan={columns.length + 1 + (selectable ? 1 : 0)} className="empty-cell muted">Sin registros</td></tr>}
           </tbody>
         </table>
       </div>
