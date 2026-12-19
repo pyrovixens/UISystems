@@ -1852,7 +1852,7 @@ export function createApp() {
   }));
   excel.post('/inventario/preview', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
     const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query, req.user), req.user.permisos);
-    res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
+    res.json({ resumen: plan.resumen, columnas_detectadas: plan.columnas_detectadas, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
   }));
   excel.post('/inventario/importar', can('inventario', 'escribir'), rawUpload, wrap(async (req, res) => {
     const plan = await planInventarioImport(req.body, String(req.query.filename || ''), invImportOpts(req.query, req.user), req.user.permisos);
@@ -1878,7 +1878,7 @@ export function createApp() {
   excel.post('/implementos/preview', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
     assertGlobalAccess(req.user);
     const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
-    res.json({ resumen: plan.resumen, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
+    res.json({ resumen: plan.resumen, columnas_detectadas: plan.columnas_detectadas, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
   }));
   excel.post('/implementos/importar', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
     assertGlobalAccess(req.user);

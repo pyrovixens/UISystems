@@ -1002,4 +1002,34 @@ test('flujo completo', async (t) => {
   assert.equal(reimpRes.status, 201);
   const conoAfter = (await call(`/implementos/${conoImp.id}`, { token: freshToken })).data;
   assert.equal(conoAfter.codigo, 'O-888');
+
+  // 6) Excel/CSV con fila de título previa y encabezado "Nombre Complemento" (sin columna de código)
+  const csvNombreComplemento = [
+    'INVENTARIO GENERAL DE EQUIPAMIENTO CARRO B-1;;;;',
+    'Fecha: 2026-12-19;;;;',
+    'Nombre Complemento;Categoría;Cantidad;Estado;Ubicación',
+    'Motosierra Rescate 20";herramienta;1;bueno;Cajonera 2',
+    'Bipode Iluminación LED;otro;2;nuevo;Cajonera 3',
+  ].join('\n');
+  const prevComp = await fetch(`${base}/excel/inventario/preview?filename=complementos.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvNombreComplemento,
+  });
+  assert.equal(prevComp.status, 200);
+  const prevCompData = await prevComp.json();
+  assert.equal(prevCompData.resumen.errores, 0);
+  assert.equal(prevCompData.resumen.validas, 2);
+  assert.equal(prevCompData.filas[0].implemento_label, 'Motosierra Rescate 20"');
+  assert.ok(prevCompData.columnas_detectadas.includes('Nombre Complemento'));
+
+  const impComp = await fetch(`${base}/excel/inventario/importar?filename=complementos.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvNombreComplemento,
+  });
+  assert.equal(impComp.status, 201);
+  const impCompData = await impComp.json();
+  assert.equal(impCompData.errores, 0);
+  assert.equal(impCompData.creados, 2);
 });

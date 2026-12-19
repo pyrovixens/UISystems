@@ -165,6 +165,11 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
             {r.sin_codigo > 0 && <span className="badge b-media">Sin código: {r.sin_codigo} (ingresar después)</span>}
             {r.errores > 0 && <span className="badge b-error">Errores: {r.errores}</span>}
           </div>
+          {r.errores > 0 && preview.columnas_detectadas?.length > 0 && (
+            <p className="muted" style={{ fontSize: '0.78rem', margin: '8px 0 0' }}>
+              Columnas detectadas en el archivo: {preview.columnas_detectadas.join(' · ')}
+            </p>
+          )}
 
           <div className="table-wrap" style={{ maxHeight: 310, overflowY: 'auto', marginTop: 10 }}>
             <table className="responsive">
