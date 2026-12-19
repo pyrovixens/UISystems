@@ -1050,4 +1050,64 @@ test('flujo completo', async (t) => {
   assert.equal(prevCustomData.resumen.total, 1);
   assert.equal(prevCustomData.resumen.errores, 0);
   assert.equal(prevCustomData.filas[0].implemento_label, 'Trípode Rescate Aluminio');
+
+  // ---------- Creador de Categorías / Familias de Recursos de Inventario ----------
+  const catsInit = (await call('/inventario-categorias', { token: freshToken })).data;
+  assert.ok(catsInit.length >= 7);
+  assert.ok(catsInit.some((c) => c.clave === 'herramienta'));
+
+  // Brigadista sin permiso de escritura en inventario/implementos no puede crear familias (403)
+  assert.equal((await call('/inventario-categorias', {
+    method: 'POST', token: loginA.token,
+    body: { nombre: 'No Autorizada' },
+  })).status, 403);
+
+  // Crear nueva familia "Rescate Vertical"
+  const catNew = await call('/inventario-categorias', {
+    method: 'POST', token: freshToken,
+    body: { nombre: 'Rescate Vertical', descripcion: 'Cuerdas, arneses y poleas' },
+  });
+  assert.equal(catNew.status, 201);
+  assert.equal(catNew.data.clave, 'rescate_vertical');
+
+  // Duplicada es rechazada con 409
+  assert.equal((await call('/inventario-categorias', {
+    method: 'POST', token: freshToken,
+    body: { nombre: 'rescate vertical' },
+  })).status, 409);
+
+  // Importar Excel usando la nueva familia creada dinámicamente -> debe conservar clave "rescate_vertical"
+  const csvCatDyn = [
+    'nombre;categoria;cantidad_esperada;cantidad_actual',
+    'Polea Doble Rescate;Rescate Vertical;2;2',
+  ].join('\n');
+  const impCatDyn = await fetch(`${base}/excel/inventario/importar?filename=familia.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvCatDyn,
+  });
+  assert.equal(impCatDyn.status, 201);
+  const impsRV = (await call('/implementos?categoria=rescate_vertical', { token: freshToken })).data;
+  assert.ok(impsRV.some((i) => i.nombre === 'Polea Doble Rescate' && i.categoria === 'rescate_vertical'));
+
+  // Renombrar la familia -> actualiza clave y cascada en implementos
+  const catRen = await call(`/inventario-categorias/${catNew.data.id}`, {
+    method: 'PUT', token: freshToken,
+    body: { nombre: 'Rescate en Altura', descripcion: 'Equipamiento para trabajos en altura' },
+  });
+  assert.equal(catRen.status, 200);
+  assert.equal(catRen.data.clave, 'rescate_en_altura');
+  const impsRA = (await call('/implementos?categoria=rescate_en_altura', { token: freshToken })).data;
+  assert.ok(impsRA.some((i) => i.nombre === 'Polea Doble Rescate'));
+
+  // No se puede eliminar la familia base "otro"
+  const catOtro = catsInit.find((c) => c.clave === 'otro');
+  assert.equal((await call(`/inventario-categorias/${catOtro.id}`, { method: 'DELETE', token: freshToken })).status, 400);
+
+  // Eliminar la familia creada -> sus implementos pasan a "otro"
+  const catDel = await call(`/inventario-categorias/${catNew.data.id}`, { method: 'DELETE', token: freshToken });
+  assert.equal(catDel.status, 200);
+  assert.equal(catDel.data.reasignados, 1);
+  const poleaAfter = (await call('/implementos?categoria=otro', { token: freshToken })).data.find((i) => i.nombre === 'Polea Doble Rescate');
+  assert.ok(poleaAfter);
 });

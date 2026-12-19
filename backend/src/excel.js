@@ -64,9 +64,22 @@ function parseIntOpt(raw) {
   return { ok: true, value: n };
 }
 
-function parseCategoria(raw, fallback = 'herramienta') {
+async function getCategoriasDb() {
+  try {
+    const rows = await db.all('SELECT clave, nombre FROM inventario_categorias ORDER BY orden ASC, LOWER(nombre) ASC, id ASC');
+    if (rows.length) return rows;
+  } catch { /* fallback a lista base */ }
+  return CATEGORIAS_VALIDAS.map((c) => ({ clave: c, nombre: c }));
+}
+
+function parseCategoria(raw, fallback = 'herramienta', catsDb = null) {
   const n = normText(raw);
   if (!n) return fallback;
+  const nk = normKey(raw);
+  if (Array.isArray(catsDb) && catsDb.length) {
+    const exact = catsDb.find((c) => normText(c.clave) === n || normKey(c.clave) === nk || normText(c.nombre) === n || normKey(c.nombre) === nk);
+    if (exact) return exact.clave;
+  }
   if (CATEGORIAS_VALIDAS.includes(n)) return n;
   if (n.includes('epp') || n.includes('protec')) return 'epp';
   if (n.includes('comunic') || n.includes('radio')) return 'comunicaciones';
@@ -405,13 +418,15 @@ export async function buildInventarioExcel(rows, { plantilla = false } = {}) {
     { header: 'Inventario general (Implemento)', key: 'i_nom', width: 32 },
   ];
   styleHeader(ref);
-  const maxLen = Math.max(unidades.length, CATEGORIAS_VALIDAS.length, ESTADOS_VALIDOS.length, implementos.length);
+  const catsDb = await getCategoriasDb();
+  const catLabels = catsDb.map((c) => c.nombre || c.clave);
+  const maxLen = Math.max(unidades.length, catLabels.length, ESTADOS_VALIDOS.length, implementos.length);
   for (let i = 0; i < maxLen; i++) {
     ref.addRow({
       u_cod: unidades[i]?.codigo || '',
       u_nom: unidades[i]?.nombre || '',
       u_cua: unidades[i]?.cuartel || '',
-      cat: CATEGORIAS_VALIDAS[i] || '',
+      cat: catLabels[i] || '',
       est: ESTADOS_VALIDOS[i] || '',
       i_cod: implementos[i]?.codigo || '',
       i_nom: implementos[i]?.nombre || '',
@@ -448,6 +463,7 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
 
   const invByKey = new Map(invExistente.map((x) => [`${x.unidad_id}|${x.implemento_id}|${normText(x.serie)}`, x.id]));
   const customCols = await getCustomCampos('inventario');
+  const catsDb = await getCategoriasDb();
 
   const nuevasUnidadesMap = new Map();
   const nuevosImplementosMap = new Map();
@@ -489,7 +505,7 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
 
     // Resolver implemento (el código es opcional: si viene vacío o genérico se crea/importa sin código para ingresarlo después)
     const implemento = (iCod && iByCod.get(normText(iCod))) || (iNom && iByNom.get(normText(iNom))) || null;
-    const categoria = parseCategoria(catRaw, implemento?.categoria || 'herramienta');
+    const categoria = parseCategoria(catRaw, implemento?.categoria || 'herramienta', catsDb);
     let impNuevoKey = null;
     let impNuevoData = null;
     let impCodigoEfectivo = implemento ? (implemento.codigo || codigosActualizarMap.get(implemento.id) || null) : iCod;
@@ -768,7 +784,8 @@ export async function buildImplementosExcel(rows, { plantilla = false } = {}) {
   const ref = wb.addWorksheet('Referencia');
   ref.columns = [{ header: 'Categorías válidas', key: 'cat', width: 22 }];
   styleHeader(ref);
-  for (const c of CATEGORIAS_VALIDAS) ref.addRow({ cat: c });
+  const catsDb = await getCategoriasDb();
+  for (const c of catsDb) ref.addRow({ cat: c.nombre || c.clave });
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
@@ -778,6 +795,7 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
   const modo = opts.modo === 'insertar' ? 'insertar' : 'actualizar';
   const puedeModificar = !!userPerms.implementos?.modificar;
   const existentes = await db.all('SELECT id, codigo, nombre FROM implementos');
+  const catsDb = await getCategoriasDb();
   const byCod = new Map(existentes.filter((i) => i.codigo).map((i) => [normText(i.codigo), i]));
   const byNom = new Map(existentes.map((i) => [normText(i.nombre), i]));
 
@@ -790,7 +808,7 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
     const nombreDirecto = pickNombreImplemento(r, { allowDescripcionFallback: false, colNombre: opts.col_nombre || '' });
     const descripcionRaw = String(pickAlias(r, ['descripcion', 'detalle', 'observacion'])).trim() || null;
     const nombre = nombreDirecto || (opts.col_nombre ? '' : (descripcionRaw || ''));
-    const categoria = parseCategoria(pickAlias(r, ['categoria', 'tipo', 'rubro']), 'herramienta');
+    const categoria = parseCategoria(pickAlias(r, ['categoria', 'tipo', 'rubro']), 'herramienta', catsDb);
     const vida = parseIntOpt(pickAlias(r, ['vida_util_meses', 'vida_util', 'meses']));
     const descripcion = nombreDirecto ? descripcionRaw : null;
 

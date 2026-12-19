@@ -351,6 +351,15 @@ CREATE TABLE IF NOT EXISTS empresa_config (
   actualizado TEXT
 );
 
+CREATE TABLE IF NOT EXISTS inventario_categorias (
+  id BIGSERIAL PRIMARY KEY,
+  clave TEXT NOT NULL UNIQUE,
+  nombre TEXT NOT NULL,
+  descripcion TEXT,
+  orden INTEGER NOT NULL DEFAULT 0,
+  sistema INTEGER NOT NULL DEFAULT 0
+);
+
 -- Índices recomendados para rendimiento operativo y claves foráneas
 CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
@@ -402,6 +411,7 @@ CREATE INDEX IF NOT EXISTS idx_epp_entregas_estado ON epp_entregas(estado);
 CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_entrega ON epp_entrega_items(entrega_id);
 CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_vestimenta ON epp_entrega_items(vestimenta_id);
 CREATE INDEX IF NOT EXISTS idx_epp_entrega_items_prenda ON epp_entrega_items(prenda_id);
+CREATE INDEX IF NOT EXISTS idx_inventario_categorias_orden ON inventario_categorias(orden, id);
 
 -- Seguridad Supabase: activar Row Level Security en todas las tablas para bloquear
 -- acceso directo vía llave pública anon/PostgREST (el backend conecta vía DATABASE_URL)
@@ -433,3 +443,4 @@ ALTER TABLE epp_cuadratura_detalle ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_entregas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_entrega_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE empresa_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE inventario_categorias ENABLE ROW LEVEL SECURITY;

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { api, openPdf, notifyFallasChanged, notifyRevisionesChanged } from '../api.js';
 import { Badge, Modal, useOptions, FormModal, useUi, formatLabel } from './ui.jsx';
 import { Icon } from './icons.jsx';
+import { useCategoriasInventario } from './categorias.jsx';
 import { useAuth } from '../auth.jsx';
 
 export const CATEGORIAS = ['herramienta', 'epp', 'comunicaciones', 'medico', 'vehiculo', 'mobiliario', 'otro'];
@@ -15,6 +16,7 @@ const ESTADO_IMPACTO = {
 export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initialInventarioId = '', initialCategoria = 'vehiculo' }) {
   const { can } = useAuth();
   const { toast } = useUi();
+  const { options: catOptions } = useCategoriasInventario();
   const unidades = useOptions('unidades', (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
   const [f, setF] = useState({
     unidad_id: initialUnidadId ? String(initialUnidadId) : '',
@@ -95,7 +97,9 @@ export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initia
           <div>
             <label>Categoría</label>
             <select value={f.categoria} onChange={(e) => setF({ ...f, categoria: e.target.value })}>
-              {[...CATEGORIAS, 'faltante', 'infraestructura'].map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
+              {[...catOptions, { value: 'faltante', label: 'Faltante' }, { value: 'infraestructura', label: 'Infraestructura' }].map((c) => (
+                <option key={c.value} value={c.value}>{c.label}</option>
+              ))}
             </select>
           </div>
           <div>
@@ -142,6 +146,7 @@ export function NuevaFallaModal({ onClose, onSaved, initialUnidadId = '', initia
 
 export function GestionarFallaModal({ falla, onClose, onSaved }) {
   const { toast } = useUi();
+  const { options: catOptions } = useCategoriasInventario();
   const actualizar = async (data) => {
     await api(`/fallas/${falla.id}`, { method: 'PUT', body: data });
     notifyFallasChanged();
@@ -154,7 +159,7 @@ export function GestionarFallaModal({ falla, onClose, onSaved }) {
         { name: 'titulo', label: 'Título' },
         { name: 'estado', label: 'Estado', type: 'select', options: ['abierta', 'en_reparacion', 'cerrada'] },
         { name: 'severidad', label: 'Severidad', type: 'select', options: SEVERIDADES },
-        { name: 'categoria', label: 'Categoría', type: 'select', options: [...CATEGORIAS, 'faltante', 'infraestructura'] },
+        { name: 'categoria', label: 'Categoría', type: 'select', options: [...catOptions, { value: 'faltante', label: 'Faltante' }, { value: 'infraestructura', label: 'Infraestructura' }] },
         { name: 'medida_sugerida', label: 'Medida', type: 'textarea' },
         { name: 'resolucion', label: 'Resolución / trabajo realizado', type: 'textarea' },
       ]} />

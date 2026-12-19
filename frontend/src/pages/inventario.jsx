@@ -3,7 +3,8 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api, downloadExcel, openPdf, notifyRevisionesChanged } from '../api.js';
 import { Badge, FormModal, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
-import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
+import { NuevaFallaModal } from '../components/modals.jsx';
+import { CategoriasModal, useCategoriasInventario } from '../components/categorias.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { useAuth } from '../auth.jsx';
 
@@ -383,6 +384,7 @@ function InventarioBoard({ ambito, title, defaults }) {
   const { toast, confirm } = useUi();
   const [searchParams, setSearchParams] = useSearchParams();
   const unidadesOpts = useOptions(isInv ? 'unidades' : null, (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}`);
+  const { options: catOptions, labelOf: catLabel } = useCategoriasInventario();
 
   const [campos, setCampos] = useState([]);
   const [rows, setRows] = useState([]);
@@ -400,6 +402,7 @@ function InventarioBoard({ ambito, title, defaults }) {
   const [edit, setEdit] = useState(null);
   const [codigoTarget, setCodigoTarget] = useState(null);
   const [showConfig, setShowConfig] = useState(false);
+  const [showCategorias, setShowCategorias] = useState(false);
   const [impExcel, setImpExcel] = useState(false);
   const [fallaItem, setFallaItem] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
@@ -522,14 +525,16 @@ function InventarioBoard({ ambito, title, defaults }) {
     const map = new Map();
     for (const r of filteredSorted) {
       const raw = campo ? getVal(r, campo) : r[groupBy];
-      const lbl = raw == null || raw === '' ? 'Sin asignar' : (campo?.tipo === 'checkbox' ? (raw ? 'Sí' : 'No') : String(raw));
+      const lbl = raw == null || raw === ''
+        ? 'Sin asignar'
+        : (groupBy === 'categoria' ? catLabel(raw) : (campo?.tipo === 'checkbox' ? (raw ? 'Sí' : 'No') : String(raw)));
       if (!map.has(lbl)) map.set(lbl, []);
       map.get(lbl).push(r);
     }
     return [...map.entries()]
       .sort(([a], [b]) => a.localeCompare(b, 'es', { numeric: true, sensitivity: 'base' }))
       .map(([label, items]) => ({ key: label, label, items }));
-  }, [filteredSorted, groupBy, campos]);
+  }, [filteredSorted, groupBy, campos, catLabel]);
 
   const toggleSort = (clave) => {
     if (sortBy === clave) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -561,7 +566,7 @@ function InventarioBoard({ ambito, title, defaults }) {
     ] : [
       { name: 'codigo', label: labelOf('codigo', 'Código') },
       { name: 'nombre', label: labelOf('nombre', 'Nombre'), required: true },
-      { name: 'categoria', label: labelOf('categoria', 'Categoría'), options: CATEGORIAS, type: 'select' },
+      { name: 'categoria', label: labelOf('categoria', 'Categoría'), options: catOptions, type: 'select' },
       { name: 'vida_util_meses', label: labelOf('vida_util_meses', 'Vida útil (meses)'), type: 'number' },
       { name: 'descripcion', label: labelOf('descripcion', 'Descripción'), type: 'textarea' },
     ];
@@ -572,7 +577,7 @@ function InventarioBoard({ ambito, title, defaults }) {
       options: c.tipo === 'select' ? String(c.opciones || '').split(',').map((s) => s.trim()).filter(Boolean) : undefined,
     }));
     return [...base, ...extraFields];
-  }, [isInv, labelOf, customCampos]);
+  }, [isInv, labelOf, customCampos, catOptions]);
 
   const openEdit = (row) => {
     const flat = { ...row };
@@ -625,6 +630,7 @@ function InventarioBoard({ ambito, title, defaults }) {
       return <b style={{ color: r.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{r.diferencia > 0 ? '+' : ''}{r.diferencia}</b>;
     }
     if (isInv && c.clave === 'estado') return <Badge v={r.estado} />;
+    if (c.clave === 'categoria') return catLabel(v);
     if (isInv && c.clave === 'fecha_vencimiento' && !v) return <span className="muted">No aplica</span>;
     if (!isInv && c.clave === 'codigo') {
       if (v) return v;
@@ -706,6 +712,7 @@ function InventarioBoard({ ambito, title, defaults }) {
       <div className="page-head">
         <h1>{title} <span className="muted" style={{ fontSize: '0.85rem', fontWeight: 400 }}>({filteredSorted.length})</span></h1>
         <div className="actions">
+          <button className="btn" title="Crear y organizar familias / categorías de recursos" onClick={() => setShowCategorias(true)}><Icon name="layers" size={14} /> Categorías</button>
           {can(ambito, 'modificar') && <button className="btn" title="Configurar celdas y columnas" onClick={() => setShowConfig(true)}><Icon name="settings" size={14} /> Celdas</button>}
           {can('reportes') && <button className="btn" title="Exportar inventario completo a PDF" onClick={() => openPdf(pdfPath)}><Icon name="fileText" size={14} /> PDF</button>}
           <button className="btn" title="Exportar a Excel" onClick={() => downloadExcel(exportPath, `${ambito}.xlsx`)}><Icon name="upload" size={14} /> Excel</button>
@@ -785,7 +792,7 @@ function InventarioBoard({ ambito, title, defaults }) {
           )}
           <select value={fv.categoria} onChange={(e) => setFilter('categoria', e.target.value)}>
             <option value="">{labelOf('categoria', 'Categoría')}: todas</option>
-            {CATEGORIAS.map((c) => <option key={c} value={c}>{formatLabel(c)}</option>)}
+            {catOptions.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
           {isInv && (
             <select value={fv.estado} onChange={(e) => setFilter('estado', e.target.value)}>
@@ -911,8 +918,8 @@ function InventarioBoard({ ambito, title, defaults }) {
                         <div className="tile-title" title={isInv ? r.implemento : r.nombre}>{isInv ? r.implemento : r.nombre}</div>
                         <div className="tile-sub">
                           {isInv
-                            ? <>{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad} · {formatLabel(r.categoria)}{!r.implemento_codigo && <> · {can('implementos', 'modificar') ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.implemento_id, nombre: r.implemento, codigoActual: '' }); }}>Sin código · + Asignar</button> : <span className="badge b-media">Sin código</span>}</>}</>
-                            : <>{r.codigo ? `${r.codigo} · ` : ''}{formatLabel(r.categoria)}</>}
+                            ? <>{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad} · {catLabel(r.categoria)}{!r.implemento_codigo && <> · {can('implementos', 'modificar') ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.implemento_id, nombre: r.implemento, codigoActual: '' }); }}>Sin código · + Asignar</button> : <span className="badge b-media">Sin código</span>}</>}</>
+                            : <>{r.codigo ? `${r.codigo} · ` : ''}{catLabel(r.categoria)}</>}
                         </div>
                       </div>
                       {isInv && <Badge v={r.estado} />}
@@ -955,7 +962,7 @@ function InventarioBoard({ ambito, title, defaults }) {
                         <div className="ext-main">
                           <b>{isInv ? r.implemento : r.nombre}</b>
                           <span className="muted" style={{ fontSize: '0.8rem' }}>
-                            {isInv ? `${r.unidad} · ${r.categoria}${r.ubicacion ? ` · ${r.ubicacion}` : ''}` : `${r.codigo ? r.codigo + ' · ' : ''}${r.categoria}`}
+                            {isInv ? `${r.unidad} · ${catLabel(r.categoria)}${r.ubicacion ? ` · ${r.ubicacion}` : ''}` : `${r.codigo ? r.codigo + ' · ' : ''}${catLabel(r.categoria)}`}
                           </span>
                         </div>
                         <div className="ext-summary">
@@ -1038,6 +1045,12 @@ function InventarioBoard({ ambito, title, defaults }) {
           camposIniciales={campos}
           onClose={() => setShowConfig(false)}
           onSaved={(saved) => { setCampos(saved); loadRows(); }}
+        />
+      )}
+      {showCategorias && (
+        <CategoriasModal
+          onClose={() => setShowCategorias(false)}
+          onChanged={() => loadRows()}
         />
       )}
       {impExcel && (

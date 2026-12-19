@@ -23,7 +23,7 @@ const TABLES = [
   'roles', 'permisos', 'cuarteles', 'personal', 'usuarios', 'unidades',
   'implementos', 'inventario', 'dotaciones', 'prenda_tipos', 'prendas', 'vestimenta',
   'chequeos', 'chequeo_detalle', 'reglas_medidas', 'fallas', 'auditoria',
-  'revisiones', 'notificaciones', 'inventario_campos',
+  'revisiones', 'notificaciones', 'inventario_campos', 'inventario_categorias',
 ];
 const SERIAL_TABLES = TABLES.filter((t) => t !== 'permisos');
 

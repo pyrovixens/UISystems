@@ -6,12 +6,14 @@ import { Icon } from '../components/icons.jsx';
 import { NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { AsignarCodigoModal } from './inventario.jsx';
+import { useCategoriasInventario } from '../components/categorias.jsx';
 import { useAuth } from '../auth.jsx';
 
 export function UnidadFicha() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useAuth();
+  const { labelOf: catLabel } = useCategoriasInventario();
   const [data, setData] = useState(null);
   const [camposInv, setCamposInv] = useState([]);
   const [err, setErr] = useState('');
@@ -157,7 +159,7 @@ export function UnidadFicha() {
                         )}
                       </span>
                     </td>
-                    <td data-label={lbl('categoria', 'Categoría')}>{formatLabel(it.categoria)}</td>
+                    <td data-label={lbl('categoria', 'Categoría')}>{catLabel(it.categoria)}</td>
                     <td data-label={lbl('cantidad_esperada', 'Esperado')}>{it.cantidad_esperada}</td>
                     <td data-label={lbl('cantidad_actual', 'Actual')}>{it.cantidad_actual}</td>
                     <td data-label={lbl('diferencia', 'Dif.')}><b style={{ color: it.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{it.diferencia > 0 ? '+' : ''}{it.diferencia}</b></td>

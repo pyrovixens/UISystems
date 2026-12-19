@@ -32,6 +32,16 @@ export const DEFAULT_PRENDA_TIPOS = [
   { nombre: 'Uniforme', sublineas: ['Polera', 'Pantalón de Faena', 'Parka', 'Camisa', 'Gorro / Jockey'] },
 ];
 
+export const DEFAULT_INVENTARIO_CATEGORIAS = [
+  ['herramienta', 'Herramienta', 'Herramientas manuales, hidráulicas y de trabajo'],
+  ['epp', 'EPP', 'Equipos de protección personal'],
+  ['comunicaciones', 'Comunicaciones', 'Radios, antenas y equipos de enlace'],
+  ['medico', 'Médico', 'Insumos médicos, trauma y primeros auxilios'],
+  ['vehiculo', 'Vehículo', 'Accesorios y equipamiento vehicular'],
+  ['mobiliario', 'Mobiliario', 'Mobiliario de cuartel y oficina'],
+  ['otro', 'Otro', 'Otros recursos generales'],
+];
+
 export const DEFAULT_CAMPOS = {
   inventario: [
     ['unidad', 'Unidad', 'text', 1],
@@ -491,6 +501,14 @@ CREATE TABLE IF NOT EXISTS empresa_config (
   logo_escala_pdf INTEGER NOT NULL DEFAULT 100,
   actualizado TEXT
 );
+CREATE TABLE IF NOT EXISTS inventario_categorias (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  clave TEXT NOT NULL UNIQUE,
+  nombre TEXT NOT NULL,
+  descripcion TEXT,
+  orden INTEGER NOT NULL DEFAULT 0,
+  sistema INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 let initPromise = null;
@@ -521,6 +539,7 @@ async function runInitDb() {
       await db.get('SELECT id, observacion_revision, comentario_personal FROM epp_entregas LIMIT 1');
       await db.get('SELECT id FROM epp_entrega_items LIMIT 1');
       await db.get('SELECT id, logo_escala_web, logo_escala_pdf FROM empresa_config LIMIT 1');
+      await db.get('SELECT id FROM inventario_categorias LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -552,6 +571,9 @@ async function runInitDb() {
       await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
       await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
+      await db.exec('CREATE TABLE IF NOT EXISTS inventario_categorias (id BIGSERIAL PRIMARY KEY, clave TEXT NOT NULL UNIQUE, nombre TEXT NOT NULL, descripcion TEXT, orden INTEGER NOT NULL DEFAULT 0, sistema INTEGER NOT NULL DEFAULT 0);');
+      await db.exec('CREATE INDEX IF NOT EXISTS idx_inventario_categorias_orden ON inventario_categorias(orden, id);');
+      await db.exec('ALTER TABLE inventario_categorias ENABLE ROW LEVEL SECURITY;');
       await db.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1);`);
     }
   } else {
@@ -597,6 +619,31 @@ async function runInitDb() {
   await db.run(
     "INSERT INTO empresa_config (id, nombre, subtitulo) VALUES (1, 'IUP Sistema', 'Sistema de Gestión de Posturas') ON CONFLICT(id) DO NOTHING",
   );
+
+  // Semilla idempotente de categorías / familias de recursos de inventario
+  const invCatCount = Number((await db.get('SELECT COUNT(*) AS n FROM inventario_categorias'))?.n || 0);
+  if (!invCatCount) {
+    for (let idx = 0; idx < DEFAULT_INVENTARIO_CATEGORIAS.length; idx++) {
+      const [clave, nombre, descripcion] = DEFAULT_INVENTARIO_CATEGORIAS[idx];
+      await db.run(
+        'INSERT INTO inventario_categorias (clave, nombre, descripcion, orden, sistema) VALUES (?,?,?,?,1) ON CONFLICT (clave) DO NOTHING',
+        clave, nombre, descripcion, idx,
+      );
+    }
+    // Importa automáticamente categorías ya existentes en implementos que no estén en la semilla base
+    const catExistentes = await db.all("SELECT DISTINCT categoria FROM implementos WHERE categoria IS NOT NULL AND TRIM(categoria) != ''");
+    let extraOrden = DEFAULT_INVENTARIO_CATEGORIAS.length;
+    for (const row of catExistentes) {
+      const raw = String(row.categoria).trim();
+      const clave = raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      if (!clave) continue;
+      const nombre = raw.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+      await db.run(
+        'INSERT INTO inventario_categorias (clave, nombre, descripcion, orden, sistema) VALUES (?,?,?,?,0) ON CONFLICT (clave) DO NOTHING',
+        clave, nombre, null, extraOrden++,
+      );
+    }
+  }
 
   // Semilla idempotente de líneas y sublíneas del catálogo de prendas
   const prendaTiposCount = Number((await db.get('SELECT COUNT(*) AS n FROM prenda_tipos'))?.n || 0);

@@ -513,6 +513,75 @@ export function createApp() {
     res.json({ ok: true });
   }));
 
+  // ---------- Categorías / Familias de Recursos de Inventario ----------
+  const canInvCat = (action) => (req, res, next) => {
+    const p = req.user?.permisos || {};
+    if (p.implementos?.[action] || p.inventario?.[action]) return next();
+    return res.status(403).json({ error: 'Sin permiso para gestionar categorías de inventario' });
+  };
+  api.get('/inventario-categorias', wrap(async (req, res) => {
+    const rows = await db.all(
+      `SELECT c.*,
+              (SELECT CAST(COUNT(*) AS INTEGER) FROM implementos i WHERE LOWER(TRIM(COALESCE(i.categoria,''))) = LOWER(c.clave)) AS total_implementos
+       FROM inventario_categorias c
+       ORDER BY c.orden ASC, LOWER(c.nombre) ASC, c.id ASC`,
+    );
+    res.json(rows);
+  }));
+  api.post('/inventario-categorias', canInvCat('escribir'), wrap(async (req, res) => {
+    const nombre = String(req.body.nombre || '').trim();
+    const descripcion = String(req.body.descripcion || '').trim() || null;
+    if (!nombre || nombre.length > 80) throw fail(400, 'Ingrese un nombre válido para la familia / categoría (máx. 80 caracteres)');
+    const clave = slugCampo(nombre);
+    if (!clave || clave === 'campo') throw fail(400, 'El nombre debe contener letras o números');
+    const dup = await db.get('SELECT id FROM inventario_categorias WHERE LOWER(clave) = LOWER(?) OR LOWER(nombre) = LOWER(?)', clave, nombre);
+    if (dup) throw fail(409, 'Ya existe una familia / categoría con ese nombre');
+    const maxOrd = Number((await db.get('SELECT COALESCE(MAX(orden), -1) AS m FROM inventario_categorias'))?.m ?? -1);
+    const r = await db.run(
+      'INSERT INTO inventario_categorias (clave, nombre, descripcion, orden, sistema) VALUES (?,?,?,?,0)',
+      clave, nombre, descripcion, maxOrd + 1,
+    );
+    const id = Number(r.lastInsertRowid);
+    await audit(req.user, 'crear', 'implementos', id, { categoria_familia: true, clave, nombre, descripcion });
+    res.status(201).json({ id, clave, nombre, descripcion, orden: maxOrd + 1, sistema: 0, total_implementos: 0 });
+  }));
+  api.put('/inventario-categorias/:id', canInvCat('modificar'), wrap(async (req, res) => {
+    const cur = await db.get('SELECT * FROM inventario_categorias WHERE id = ?', req.params.id);
+    if (!cur) throw fail(404, 'Categoría no encontrada');
+    const nombre = String(req.body.nombre || '').trim();
+    const descripcion = req.body.descripcion !== undefined ? (String(req.body.descripcion || '').trim() || null) : cur.descripcion;
+    if (!nombre || nombre.length > 80) throw fail(400, 'Ingrese un nombre válido (máx. 80 caracteres)');
+    const nextClave = cur.sistema ? cur.clave : slugCampo(nombre);
+    const dup = await db.get(
+      'SELECT id FROM inventario_categorias WHERE (LOWER(clave) = LOWER(?) OR LOWER(nombre) = LOWER(?)) AND id != ?',
+      nextClave, nombre, cur.id,
+    );
+    if (dup) throw fail(409, 'Ya existe otra familia / categoría con ese nombre');
+    await tx(async () => {
+      await db.run('UPDATE inventario_categorias SET clave = ?, nombre = ?, descripcion = ? WHERE id = ?', nextClave, nombre, descripcion, cur.id);
+      if (nextClave !== cur.clave) {
+        await db.run('UPDATE implementos SET categoria = ? WHERE LOWER(TRIM(COALESCE(categoria, \'\'))) = LOWER(?)', nextClave, cur.clave);
+        await db.run('UPDATE fallas SET categoria = ? WHERE LOWER(TRIM(COALESCE(categoria, \'\'))) = LOWER(?)', nextClave, cur.clave);
+        await db.run('UPDATE reglas_medidas SET categoria = ? WHERE LOWER(TRIM(COALESCE(categoria, \'\'))) = LOWER(?)', nextClave, cur.clave);
+      }
+    });
+    await audit(req.user, 'modificar', 'implementos', cur.id, { categoria_familia: true, antes: cur.nombre, despues: nombre, clave: nextClave });
+    res.json({ ok: true, id: cur.id, clave: nextClave, nombre, descripcion });
+  }));
+  api.delete('/inventario-categorias/:id', canInvCat('borrar'), wrap(async (req, res) => {
+    const cur = await db.get('SELECT * FROM inventario_categorias WHERE id = ?', req.params.id);
+    if (!cur) throw fail(404, 'Categoría no encontrada');
+    if (cur.clave === 'otro') throw fail(400, 'La familia base "Otro" no puede eliminarse');
+    let reasignados = 0;
+    await tx(async () => {
+      const upd = await db.run("UPDATE implementos SET categoria = 'otro' WHERE LOWER(TRIM(COALESCE(categoria, ''))) = LOWER(?)", cur.clave);
+      reasignados = upd.changes || 0;
+      await db.run('DELETE FROM inventario_categorias WHERE id = ?', cur.id);
+    });
+    await audit(req.user, 'borrar', 'implementos', cur.id, { categoria_familia: true, clave: cur.clave, nombre: cur.nombre, reasignados });
+    res.json({ ok: true, reasignados });
+  }));
+
   // ---------- Entrega masiva / unitaria de vestimenta a múltiples personas ----------
   api.post('/vestimenta/masiva', can('vestimenta', 'escribir'), wrap(async (req, res) => {
     const prendaId = Number(req.body.prenda_id);

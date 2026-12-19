@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { CrudPage, Badge, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { CATEGORIAS, NuevaFallaModal } from '../components/modals.jsx';
+import { useCategoriasInventario } from '../components/categorias.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
 import { openPdf, downloadExcel } from '../api.js';
 import { useAuth } from '../auth.jsx';
@@ -175,10 +176,11 @@ export function Dotaciones() {
 }
 
 export function Reglas() {
+  const { options: catOptions, labelOf: catLabel } = useCategoriasInventario();
   return <CrudPage resource="reglas" title="Reglas de Medidas Sugeridas" defaults={{ categoria: '*', severidad: '*' }}
-    columns={[{ key: 'categoria', label: 'Categoría', render: (r) => (r.categoria === '*' ? 'Todas (*)' : formatLabel(r.categoria)) }, { key: 'severidad', label: 'Severidad', render: (r) => (r.severidad === '*' ? 'Todas (*)' : <Badge v={r.severidad} />) },
+    columns={[{ key: 'categoria', label: 'Categoría', render: (r) => (r.categoria === '*' ? 'Todas (*)' : catLabel(r.categoria)) }, { key: 'severidad', label: 'Severidad', render: (r) => (r.severidad === '*' ? 'Todas (*)' : <Badge v={r.severidad} />) },
       { key: 'medida', label: 'Medida sugerida' }, { key: 'estado_unidad', label: 'Estado unidad', render: (r) => <Badge v={r.estado_unidad} /> }]}
-    fields={[{ name: 'categoria', label: 'Categoría (* = todas)', type: 'select', options: ['*', ...CATEGORIAS, 'faltante', 'infraestructura'] },
+    fields={[{ name: 'categoria', label: 'Categoría (* = todas)', type: 'select', options: [{ value: '*', label: 'Todas (*)' }, ...catOptions, { value: 'faltante', label: 'Faltante' }, { value: 'infraestructura', label: 'Infraestructura' }] },
       { name: 'severidad', label: 'Severidad (* = todas)', type: 'select', options: ['*', 'baja', 'media', 'alta', 'critica'] },
       { name: 'estado_unidad', label: 'Cambiar estado de unidad a', type: 'select', options: ['con_observaciones', 'fuera_de_servicio'] },
       { name: 'medida', label: 'Medida sugerida', type: 'textarea', required: true }]} />;
