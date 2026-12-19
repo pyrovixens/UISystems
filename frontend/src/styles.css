@@ -604,6 +604,75 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
 .combo-item.active { background: var(--accent-soft); color: var(--rojo); font-weight: 600; }
 [data-theme="dark"] .combo-item.active { color: var(--accent-light); }
 .combo-empty { padding: 0.5rem 0.6rem; font-size: 0.8rem; color: var(--gris); text-align: center; }
+.combo-item-custom {
+  color: var(--rojo);
+  font-weight: 600;
+  border-bottom: 1px dashed var(--borde);
+  margin-bottom: 0.15rem;
+}
+[data-theme="dark"] .combo-item-custom { color: var(--accent-light); }
+.combo-wrap.compact > input[type="text"] {
+  min-height: 1.85rem;
+  padding: 0.22rem 1.9rem 0.22rem 0.5rem;
+  font-size: 0.82rem;
+}
+.combo-wrap.compact .combo-btn {
+  min-width: 1.5rem;
+  min-height: 1.5rem;
+  font-size: 0.88rem;
+}
+
+/* Celda / casilla editable en el lugar con listado expansible */
+.inline-cell-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  max-width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 0.14rem 0.36rem;
+  margin: -0.14rem -0.36rem;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.inline-cell-btn:hover {
+  background: var(--panel-hover);
+  border-color: var(--borde-input);
+}
+.inline-cell-btn .inline-cell-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.inline-cell-btn .inline-cell-chev {
+  color: var(--gris);
+  font-size: 0.72rem;
+  opacity: 0.65;
+  flex-shrink: 0;
+}
+.inline-cell-btn:hover .inline-cell-chev { opacity: 1; color: var(--texto); }
+.inline-cell-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0.15rem 0.25rem;
+  color: var(--gris);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.inline-cell-ico-btn:hover {
+  background: var(--panel-hover);
+  border-color: var(--borde-input);
+  color: var(--texto);
+}
 
 .modal .foot { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1.15rem; flex-wrap: wrap; }
 
@@ -1364,6 +1433,8 @@ label { display: block; font-size: 0.76rem; font-weight: 600; color: var(--texto
   align-content: start;
 }
 .tile-kv { display: flex; flex-direction: column; min-width: 0; gap: 1px; }
+.tile-kv-full { grid-column: 1 / -1; }
+.tile-kv-full .tv { overflow: visible; }
 .tile-kv .tk {
   font-size: 0.67rem;
   text-transform: uppercase;

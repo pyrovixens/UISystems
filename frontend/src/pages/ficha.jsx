@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { api, openPdf, downloadExcel } from '../api.js';
-import { Badge, formatLabel } from '../components/ui.jsx';
+import { api, openPdf, downloadExcel, notifyRevisionesChanged } from '../api.js';
+import { Badge, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
-import { AsignarCodigoModal } from './inventario.jsx';
+import { AsignarCodigoModal, InlineComboCell } from './inventario.jsx';
 import { useCategoriasInventario } from '../components/categorias.jsx';
 import { useAuth } from '../auth.jsx';
+
+const ESTADOS_ITEM_OPTS = ['nuevo', 'bueno', 'regular', 'danado', 'faltante'].map((e) => ({ value: e, label: formatLabel(e) }));
 
 export function UnidadFicha() {
   const { id } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useAuth();
+  const { toast } = useUi();
   const { labelOf: catLabel } = useCategoriasInventario();
   const [data, setData] = useState(null);
+  const [allUbicaciones, setAllUbicaciones] = useState([]);
   const [camposInv, setCamposInv] = useState([]);
   const [err, setErr] = useState('');
   const [nuevaFalla, setNuevaFalla] = useState(null);
@@ -44,7 +48,16 @@ export function UnidadFicha() {
     };
   }, [load]);
   useEffect(() => {
-    if (can('inventario', 'leer')) api('/campos/inventario').then(setCamposInv).catch(() => {});
+    if (can('inventario', 'leer')) {
+      api('/campos/inventario').then(setCamposInv).catch(() => {});
+      api('/inventario', { silent: true })
+        .then((all) => {
+          const list = [...new Set((all || []).map((x) => (x.ubicacion || '').trim()).filter(Boolean))]
+            .sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+          setAllUbicaciones(list);
+        })
+        .catch(() => {});
+    }
   }, []); // eslint-disable-line
 
   if (err) return <><p><Link to="/unidades" className="btn sm">← Volver a unidades</Link></p><div className="error">{err}</div></>;
@@ -127,6 +140,19 @@ export function UnidadFicha() {
       {activeTab === 'inventario' && inventario && (() => {
         const customCols = camposInv.filter((c) => !c.sistema && c.visible);
         const lbl = (k, fb) => camposInv.find((c) => c.clave === k)?.etiqueta || fb;
+        const ubicOpts = [...new Set([...allUbicaciones, ...inventario.map((x) => (x.ubicacion || '').trim()).filter(Boolean)])]
+          .sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))
+          .map((x) => ({ value: x, label: x }));
+        const patchInvItem = async (it, body, msg) => {
+          try {
+            await api(`/inventario/${it.id}`, { method: 'PUT', body });
+            toast.success(msg);
+            notifyRevisionesChanged();
+            load(true);
+          } catch (e) {
+            toast.error(e.message);
+          }
+        };
         return (
           <div className="table-wrap">
             <table className="responsive">
@@ -143,7 +169,9 @@ export function UnidadFicha() {
                 <th />
               </tr></thead>
               <tbody>
-                {inventario.map((it) => (
+                {inventario.map((it) => {
+                  const canEditItem = can('inventario', 'modificar') && (can('revisiones', 'modificar') || !it.en_revision_supervisor);
+                  return (
                   <tr key={it.id}>
                     <td data-label={lbl('implemento', 'Implemento')}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -163,9 +191,30 @@ export function UnidadFicha() {
                     <td data-label={lbl('cantidad_esperada', 'Esperado')}>{it.cantidad_esperada}</td>
                     <td data-label={lbl('cantidad_actual', 'Actual')}>{it.cantidad_actual}</td>
                     <td data-label={lbl('diferencia', 'Dif.')}><b style={{ color: it.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{it.diferencia > 0 ? '+' : ''}{it.diferencia}</b></td>
-                    <td data-label={lbl('estado', 'Estado')}><Badge v={it.estado} /></td>
+                    <td data-label={lbl('estado', 'Estado')}>
+                      <InlineComboCell
+                        value={it.estado}
+                        display={<Badge v={it.estado} />}
+                        options={ESTADOS_ITEM_OPTS}
+                        required
+                        placeholder="Buscar estado…"
+                        canEdit={canEditItem}
+                        onSave={(val) => patchInvItem(it, { estado: val }, `Estado actualizado a ${formatLabel(val)}`)}
+                      />
+                    </td>
                     <td data-label="Serie / Venc.">{[it.numero_serie, it.fecha_vencimiento].filter(Boolean).join(' / ') || '-'}</td>
-                    <td data-label={lbl('ubicacion', 'Ubicación')}>{it.ubicacion || '-'}</td>
+                    <td data-label={lbl('ubicacion', 'Ubicación')}>
+                      <InlineComboCell
+                        value={it.ubicacion || ''}
+                        display={it.ubicacion || <span className="muted">Sin asignar</span>}
+                        options={ubicOpts}
+                        allowCustom
+                        placeholder="Buscar lugar o escribir nuevo…"
+                        emptyLabel="— Sin asignar —"
+                        canEdit={canEditItem}
+                        onSave={(val) => patchInvItem(it, { ubicacion: val || null }, val ? `Lugar actualizado a «${val}»` : 'Lugar quitado')}
+                      />
+                    </td>
                     {customCols.map((c) => (
                       <td key={c.clave} data-label={c.etiqueta}>
                         {c.tipo === 'checkbox' ? (it.extras?.[c.clave] ? 'Sí' : 'No') : (it.extras?.[c.clave] ?? '-')}
@@ -181,7 +230,8 @@ export function UnidadFicha() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {!inventario.length && <tr><td colSpan={9 + customCols.length} className="empty-cell muted">Sin inventario registrado en esta unidad.</td></tr>}
               </tbody>
             </table>

@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { api, notifyRevisionesChanged } from '../api.js';
 import { useAuth } from '../auth.jsx';
@@ -279,31 +280,92 @@ export function useOptions(resource, labelFn) {
 
 const normSearch = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
-export function SearchSelect({ options = [], value, onChange, placeholder = 'Escribir o seleccionar…', emptyLabel = '— Sin asignar —', required = false }) {
-  const [open, setOpen] = useState(false);
+export function SearchSelect({
+  options = [],
+  value,
+  onChange,
+  placeholder = 'Escribir palabra clave o elegir…',
+  emptyLabel = '— Sin asignar —',
+  required = false,
+  allowCustom = false,
+  autoFocus = false,
+  openOnMount = false,
+  compact = false,
+  onCancel,
+}) {
+  const [open, setOpen] = useState(!!openOnMount);
   const [query, setQuery] = useState('');
   const [hi, setHi] = useState(0);
+  const [menuStyle, setMenuStyle] = useState(null);
   const wrapRef = useRef(null);
+  const menuRef = useRef(null);
+  const inputRef = useRef(null);
 
   const selected = options.find((o) => String(o.value) === String(value ?? ''));
+  const displayLabel = selected ? selected.label : (allowCustom && value ? String(value) : '');
 
   useEffect(() => {
-    if (!open) setQuery(selected ? selected.label : '');
-  }, [selected, open]);
+    if (!open) setQuery(displayLabel);
+  }, [displayLabel, open]);
+
+  useEffect(() => {
+    if (autoFocus && inputRef.current) {
+      inputRef.current.focus();
+      if (openOnMount) setQuery('');
+    }
+  }, [autoFocus, openOnMount]);
+
+  const updateMenuPos = useCallback(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuMaxH = 240;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const flipUp = spaceBelow < Math.min(menuMaxH, 180) && rect.top > spaceBelow;
+    const width = Math.max(rect.width, compact ? 210 : rect.width);
+    const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8));
+    setMenuStyle({
+      position: 'fixed',
+      left,
+      width,
+      ...(flipUp
+        ? { bottom: window.innerHeight - rect.top + 3, top: 'auto' }
+        : { top: rect.bottom + 3, bottom: 'auto' }),
+      zIndex: 1200,
+    });
+  }, [compact]);
 
   useEffect(() => {
     if (!open) return;
+    updateMenuPos();
     const onDown = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+      if (wrapRef.current?.contains(e.target) || menuRef.current?.contains(e.target)) return;
+      setOpen(false);
+      onCancel?.();
     };
+    const onMove = () => updateMenuPos();
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
+    window.addEventListener('scroll', onMove, true);
+    window.addEventListener('resize', onMove);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('scroll', onMove, true);
+      window.removeEventListener('resize', onMove);
+    };
+  }, [open, updateMenuPos, onCancel]);
 
   const qNorm = normSearch(query);
-  const filtered = qNorm
-    ? options.filter((o) => normSearch(o.label).includes(qNorm))
+  const tokens = qNorm ? qNorm.split(/\s+/).filter(Boolean) : [];
+  const filtered = tokens.length
+    ? options.filter((o) => {
+      const lbl = normSearch(o.label);
+      return tokens.every((tok) => lbl.includes(tok));
+    })
     : options;
+
+  const trimmedQuery = query.trim();
+  const hasExactMatch = trimmedQuery && options.some((o) => normSearch(o.label) === qNorm || normSearch(o.value) === qNorm);
+  const showCustomOption = allowCustom && !!trimmedQuery && !hasExactMatch;
 
   const choose = (val, lbl = '') => {
     onChange(val);
@@ -312,48 +374,104 @@ export function SearchSelect({ options = [], value, onChange, placeholder = 'Esc
   };
 
   const onKeyDown = (e) => {
-    if (e.key === 'Escape' && open) {
+    if (e.key === 'Escape') {
       e.stopPropagation();
       setOpen(false);
-      setQuery(selected ? selected.label : '');
+      setQuery(displayLabel);
+      onCancel?.();
       return;
     }
+    const totalItems = filtered.length + (showCustomOption ? 1 : 0);
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open) { setOpen(true); setHi(0); }
-      else setHi((i) => Math.min(i + 1, Math.max(0, filtered.length - 1)));
+      else setHi((i) => Math.min(i + 1, Math.max(0, totalItems - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHi((i) => Math.max(0, i - 1));
     } else if (e.key === 'Enter' && open) {
       e.preventDefault();
-      if (filtered[hi]) choose(filtered[hi].value, filtered[hi].label);
-      else if (filtered[0]) choose(filtered[0].value, filtered[0].label);
+      if (filtered[hi]) {
+        choose(filtered[hi].value, filtered[hi].label);
+      } else if (showCustomOption) {
+        choose(trimmedQuery, trimmedQuery);
+      } else if (filtered[0]) {
+        choose(filtered[0].value, filtered[0].label);
+      } else if (allowCustom && !trimmedQuery && !required) {
+        choose('', '');
+      }
     }
   };
 
   const onBlurCommit = () => {
     setTimeout(() => {
-      if (wrapRef.current?.contains(document.activeElement)) return;
-      if (!query.trim()) {
-        if (value !== '' && value != null) onChange('');
+      if (wrapRef.current?.contains(document.activeElement) || menuRef.current?.contains(document.activeElement)) return;
+      if (onCancel) {
+        setOpen(false);
+        onCancel();
+        return;
+      }
+      if (!trimmedQuery) {
+        if (value !== '' && value != null && !required) onChange('');
+        else setQuery(displayLabel);
       } else {
-        const exact = options.find((o) => normSearch(o.label) === normSearch(query));
+        const exact = options.find((o) => normSearch(o.label) === qNorm);
         if (exact) onChange(exact.value);
-        else setQuery(selected ? selected.label : '');
+        else if (allowCustom) onChange(trimmedQuery);
+        else setQuery(displayLabel);
       }
       setOpen(false);
-    }, 120);
+    }, 140);
   };
 
+  const menuEl = open && menuStyle ? createPortal(
+    <div ref={menuRef} className="combo-menu combo-menu-portal" role="listbox" style={menuStyle}>
+      {!required && (
+        <button
+          type="button"
+          className={`combo-item muted${!value ? ' active' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => choose('', '')}
+        >
+          {emptyLabel}
+        </button>
+      )}
+      {showCustomOption && (
+        <button
+          type="button"
+          className={`combo-item combo-item-custom${filtered.length === 0 ? ' hi' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => choose(trimmedQuery, trimmedQuery)}
+        >
+          + Usar «{trimmedQuery}»
+        </button>
+      )}
+      {filtered.map((o, idx) => (
+        <button
+          key={o.value}
+          type="button"
+          className={`combo-item${String(o.value) === String(value ?? '') ? ' active' : ''}${idx === hi ? ' hi' : ''}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => setHi(idx)}
+          onClick={() => choose(o.value, o.label)}
+        >
+          {o.label}
+        </button>
+      ))}
+      {!filtered.length && !showCustomOption && <div className="combo-empty">Sin coincidencias para «{query}»</div>}
+    </div>,
+    document.body,
+  ) : null;
+
   return (
-    <div className="combo-wrap" ref={wrapRef}>
+    <div className={`combo-wrap${compact ? ' compact' : ''}`} ref={wrapRef}>
       <input
+        ref={inputRef}
         type="text"
         value={query}
         placeholder={placeholder}
         autoComplete="off"
-        onFocus={() => { setOpen(true); setHi(0); setQuery(''); }}
+        onFocus={() => { setOpen(true); setHi(0); if (!allowCustom) setQuery(''); }}
         onChange={(e) => { setQuery(e.target.value); setOpen(true); setHi(0); }}
         onKeyDown={onKeyDown}
         onBlur={onBlurCommit}
@@ -365,7 +483,10 @@ export function SearchSelect({ options = [], value, onChange, placeholder = 'Esc
           title="Limpiar"
           aria-label="Limpiar selección"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { choose('', ''); }}
+          onClick={() => {
+            if (open) { setQuery(''); inputRef.current?.focus(); }
+            else choose('', '');
+          }}
         >
           ×
         </button>
@@ -376,7 +497,7 @@ export function SearchSelect({ options = [], value, onChange, placeholder = 'Esc
           title="Mostrar opciones"
           aria-label="Mostrar opciones"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { setOpen((v) => !v); setHi(0); }}
+          onClick={() => { setOpen((v) => !v); setHi(0); inputRef.current?.focus(); }}
         >
           ▾
         </button>
@@ -391,33 +512,7 @@ export function SearchSelect({ options = [], value, onChange, placeholder = 'Esc
           className="combo-hidden-req"
         />
       )}
-      {open && (
-        <div className="combo-menu" role="listbox">
-          {!required && (
-            <button
-              type="button"
-              className={`combo-item muted${!value ? ' active' : ''}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => choose('', '')}
-            >
-              {emptyLabel}
-            </button>
-          )}
-          {filtered.map((o, idx) => (
-            <button
-              key={o.value}
-              type="button"
-              className={`combo-item${String(o.value) === String(value ?? '') ? ' active' : ''}${idx === hi ? ' hi' : ''}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setHi(idx)}
-              onClick={() => choose(o.value, o.label)}
-            >
-              {o.label}
-            </button>
-          ))}
-          {!filtered.length && <div className="combo-empty">Sin coincidencias para "{query}"</div>}
-        </div>
-      )}
+      {menuEl}
     </div>
   );
 }
@@ -447,9 +542,10 @@ function Field({ f, value, onChange, isEdit = false }) {
         options={normOpts}
         value={value}
         onChange={onChange}
-        placeholder={f.placeholder || 'Escribir para buscar o elegir…'}
+        placeholder={f.placeholder || 'Escribir palabra clave o elegir…'}
         emptyLabel={f.emptyLabel || '— Seleccionar —'}
         required={!!f.required}
+        allowCustom={!!f.allowCustom}
       />
     );
   } else if (f.type === 'select') {

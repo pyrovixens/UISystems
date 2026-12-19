@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, downloadExcel, openPdf, notifyRevisionesChanged } from '../api.js';
-import { Badge, FormModal, Modal, SearchInput, useOptions, useUi, formatLabel } from '../components/ui.jsx';
+import { Badge, FormModal, Modal, SearchInput, SearchSelect, useOptions, useUi, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { NuevaFallaModal } from '../components/modals.jsx';
 import { CategoriasModal, useCategoriasInventario } from '../components/categorias.jsx';
@@ -297,12 +297,14 @@ function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone
             <label>
               {tipoDestino === 'ubicacion' ? 'Nueva cajonera / ubicación *' : 'Nueva cajonera / ubicación (opcional — vacío conserva actual)'}
             </label>
-            <input
-              list="cajoneras-traslado"
-              required={tipoDestino === 'ubicacion'}
-              placeholder="Ej: Cajonera 2, Cabina, Bodega Norte…"
+            <SearchSelect
+              options={cajonerasSugeridas.map((c) => ({ value: c, label: c }))}
               value={ubicacion}
-              onChange={(e) => setUbicacion(e.target.value)}
+              onChange={setUbicacion}
+              allowCustom
+              required={tipoDestino === 'ubicacion'}
+              placeholder="Buscar lugar por palabra clave o escribir nuevo…"
+              emptyLabel="— Conservar actual —"
             />
           </div>
 
@@ -322,6 +324,70 @@ function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone
         </div>
       </form>
     </Modal>
+  );
+}
+
+export function InlineComboCell({
+  value,
+  display,
+  options = [],
+  allowCustom = false,
+  required = false,
+  placeholder = 'Buscar por palabra clave…',
+  emptyLabel = '— Sin asignar —',
+  canEdit = true,
+  onSave,
+}) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  if (!canEdit) return display;
+
+  if (saving) {
+    return <span className="muted" style={{ fontSize: '0.78rem' }}>Guardando…</span>;
+  }
+
+  if (editing) {
+    return (
+      <div style={{ minWidth: 155, maxWidth: 250 }} onClick={(e) => e.stopPropagation()}>
+        <SearchSelect
+          options={options}
+          value={value ?? ''}
+          allowCustom={allowCustom}
+          required={required}
+          autoFocus
+          openOnMount
+          compact
+          placeholder={placeholder}
+          emptyLabel={emptyLabel}
+          onCancel={() => setEditing(false)}
+          onChange={async (nextVal) => {
+            const normPrev = String(value ?? '').trim();
+            const normNext = String(nextVal ?? '').trim();
+            setEditing(false);
+            if (normPrev === normNext) return;
+            setSaving(true);
+            try {
+              await onSave(nextVal === '' ? null : nextVal);
+            } finally {
+              setSaving(false);
+            }
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="inline-cell-btn"
+      title="Clic para cambiar desde listado con búsqueda"
+      onClick={(e) => { e.stopPropagation(); setEditing(true); }}
+    >
+      <span className="inline-cell-val">{display}</span>
+      <span className="inline-cell-chev" aria-hidden="true">▾</span>
+    </button>
   );
 }
 
@@ -388,6 +454,7 @@ function InventarioBoard({ ambito, title, defaults }) {
 
   const [campos, setCampos] = useState([]);
   const [rows, setRows] = useState([]);
+  const [allUbicaciones, setAllUbicaciones] = useState([]);
   const [err, setErr] = useState('');
   const [q, setQ] = useState(() => searchParams.get('q') || '');
 
@@ -445,8 +512,28 @@ function InventarioBoard({ ambito, title, defaults }) {
   const loadRows = useCallback((silent = false) => {
     const params = JSON.parse(fvKey);
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
-    api(`/${ambito}${qs ? '?' + qs : ''}`, { silent }).then((r) => { setRows(r); setErr(''); }).catch((e) => { if (!silent) setErr(e.message); });
-  }, [ambito, fvKey]);
+    api(`/${ambito}${qs ? '?' + qs : ''}`, { silent }).then((r) => {
+      setRows(r);
+      setErr('');
+      if (isInv) {
+        const found = r.map((x) => (x.ubicacion || '').trim()).filter(Boolean);
+        if (found.length) {
+          setAllUbicaciones((prev) => [...new Set([...prev, ...found])].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })));
+        }
+      }
+    }).catch((e) => { if (!silent) setErr(e.message); });
+  }, [ambito, fvKey, isInv]);
+
+  useEffect(() => {
+    if (!isInv) return;
+    api('/inventario', { silent: true })
+      .then((all) => {
+        const list = [...new Set((all || []).map((x) => (x.ubicacion || '').trim()).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+        setAllUbicaciones(list);
+      })
+      .catch(() => {});
+  }, [isInv]);
 
   useEffect(() => { loadCampos(); }, [loadCampos]);
   useEffect(() => {
@@ -552,6 +639,15 @@ function InventarioBoard({ ambito, title, defaults }) {
     return n;
   });
 
+  const ubicacionOptions = useMemo(
+    () => allUbicaciones.map((u) => ({ value: u, label: u })),
+    [allUbicaciones],
+  );
+  const estadoOptions = useMemo(
+    () => ESTADOS_ITEM.map((e) => ({ value: e, label: formatLabel(e) })),
+    [],
+  );
+
   // Campos para el formulario Crear / Editar (base con etiquetas programadas + celdas personalizadas)
   const formFields = useMemo(() => {
     const base = isInv ? [
@@ -559,14 +655,22 @@ function InventarioBoard({ ambito, title, defaults }) {
       { name: 'implemento_id', label: labelOf('implemento', 'Implemento'), required: true, optionsFrom: { resource: 'implementos', label: (r) => `${r.codigo ? r.codigo + ' · ' : ''}${r.nombre}` } },
       { name: 'cantidad_esperada', label: labelOf('cantidad_esperada', 'Esperado'), type: 'number' },
       { name: 'cantidad_actual', label: labelOf('cantidad_actual', 'Actual'), type: 'number' },
-      { name: 'estado', label: labelOf('estado', 'Estado'), options: ESTADOS_ITEM, type: 'select' },
+      { name: 'estado', label: labelOf('estado', 'Estado'), options: estadoOptions, type: 'select', searchable: true },
       { name: 'numero_serie', label: labelOf('numero_serie', 'Serie') },
       { name: 'fecha_vencimiento', label: labelOf('fecha_vencimiento', 'Vence'), type: 'date', allowNoAplica: true },
-      { name: 'ubicacion', label: labelOf('ubicacion', 'Ubicación') },
+      {
+        name: 'ubicacion',
+        label: labelOf('ubicacion', 'Ubicación'),
+        searchable: true,
+        allowCustom: true,
+        options: ubicacionOptions,
+        placeholder: 'Buscar lugar por palabra clave o escribir nuevo…',
+        emptyLabel: '— Sin asignar —',
+      },
     ] : [
       { name: 'codigo', label: labelOf('codigo', 'Código') },
       { name: 'nombre', label: labelOf('nombre', 'Nombre'), required: true },
-      { name: 'categoria', label: labelOf('categoria', 'Categoría'), options: catOptions, type: 'select' },
+      { name: 'categoria', label: labelOf('categoria', 'Categoría'), options: catOptions, type: 'select', searchable: true },
       { name: 'vida_util_meses', label: labelOf('vida_util_meses', 'Vida útil (meses)'), type: 'number' },
       { name: 'descripcion', label: labelOf('descripcion', 'Descripción'), type: 'textarea' },
     ];
@@ -574,10 +678,11 @@ function InventarioBoard({ ambito, title, defaults }) {
       name: `extra__${c.clave}`,
       label: c.etiqueta,
       type: c.tipo === 'select' ? 'select' : c.tipo,
+      searchable: c.tipo === 'select',
       options: c.tipo === 'select' ? String(c.opciones || '').split(',').map((s) => s.trim()).filter(Boolean) : undefined,
     }));
     return [...base, ...extraFields];
-  }, [isInv, labelOf, customCampos, catOptions]);
+  }, [isInv, labelOf, customCampos, catOptions, ubicacionOptions, estadoOptions]);
 
   const openEdit = (row) => {
     const flat = { ...row };
@@ -621,16 +726,101 @@ function InventarioBoard({ ambito, title, defaults }) {
     } catch (e) { toast.error(e.message); }
   };
 
+  const patchRowInline = async (row, body, okMsg) => {
+    try {
+      await api(`/${ambito}/${row.id}`, { method: 'PUT', body });
+      toast.success(okMsg);
+      if (isInv) notifyRevisionesChanged();
+      loadRows(true);
+    } catch (e) {
+      toast.error(e.message);
+    }
+  };
+
   const renderCell = (r, c) => {
     const v = getVal(r, c);
+    const editableRow = can(ambito, 'modificar') && !isLocked(r);
     if (isInv && c.clave === 'unidad') {
-      return can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad;
+      const linkEl = can('unidades')
+        ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary" onClick={(e) => e.stopPropagation()}>{r.unidad}</Link>
+        : r.unidad;
+      if (!editableRow || !unidadesOpts.length) return linkEl;
+      return (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
+          {linkEl}
+          <InlineComboCell
+            value={r.unidad_id}
+            display={<Icon name="edit" size={11} />}
+            options={unidadesOpts}
+            required
+            placeholder="Buscar unidad…"
+            canEdit={editableRow}
+            onSave={(val) => patchRowInline(r, { unidad_id: Number(val) }, 'Unidad actualizada y escalada a Supervisor')}
+          />
+        </span>
+      );
+    }
+    if (isInv && c.clave === 'ubicacion') {
+      return (
+        <InlineComboCell
+          value={v || ''}
+          display={v ? v : <span className="muted">Sin asignar</span>}
+          options={ubicacionOptions}
+          allowCustom
+          placeholder="Buscar lugar o escribir nuevo…"
+          emptyLabel="— Sin asignar —"
+          canEdit={editableRow}
+          onSave={(val) => patchRowInline(r, { ubicacion: val || null }, val ? `Lugar actualizado a «${val}»` : 'Lugar quitado')}
+        />
+      );
     }
     if (isInv && c.clave === 'diferencia') {
       return <b style={{ color: r.diferencia ? 'var(--danger)' : 'var(--verde)' }}>{r.diferencia > 0 ? '+' : ''}{r.diferencia}</b>;
     }
-    if (isInv && c.clave === 'estado') return <Badge v={r.estado} />;
-    if (c.clave === 'categoria') return catLabel(v);
+    if (isInv && c.clave === 'estado') {
+      return (
+        <InlineComboCell
+          value={r.estado}
+          display={<Badge v={r.estado} />}
+          options={estadoOptions}
+          required
+          placeholder="Buscar estado…"
+          canEdit={editableRow}
+          onSave={(val) => patchRowInline(r, { estado: val }, `Estado actualizado a ${formatLabel(val)}`)}
+        />
+      );
+    }
+    if (c.clave === 'categoria') {
+      if (!isInv && editableRow) {
+        return (
+          <InlineComboCell
+            value={v || ''}
+            display={catLabel(v)}
+            options={catOptions}
+            required
+            placeholder="Buscar familia / categoría…"
+            canEdit={editableRow}
+            onSave={(val) => patchRowInline(r, { categoria: val }, `Categoría actualizada a ${catLabel(val)}`)}
+          />
+        );
+      }
+      return catLabel(v);
+    }
+    if (!c.sistema && c.tipo === 'select' && editableRow) {
+      const selOpts = String(c.opciones || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => ({ value: s, label: s }));
+      return (
+        <InlineComboCell
+          value={v || ''}
+          display={v || <span className="muted">-</span>}
+          options={selOpts}
+          allowCustom
+          placeholder={`Buscar ${c.etiqueta.toLowerCase()}…`}
+          emptyLabel="— Sin valor —"
+          canEdit={editableRow}
+          onSave={(val) => patchRowInline(r, { extras: { ...(r.extras || {}), [c.clave]: val || null } }, `${c.etiqueta} actualizado`)}
+        />
+      );
+    }
     if (isInv && c.clave === 'fecha_vencimiento' && !v) return <span className="muted">No aplica</span>;
     if (!isInv && c.clave === 'codigo') {
       if (v) return v;
@@ -682,8 +872,10 @@ function InventarioBoard({ ambito, title, defaults }) {
   );
 
   const cajonerasOpts = useMemo(() => (
-    isInv ? [...new Set(rows.map((r) => (r.ubicacion || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true })) : []
-  ), [isInv, rows]);
+    isInv
+      ? [...new Set([...allUbicaciones, ...rows.map((r) => (r.ubicacion || '').trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))
+      : []
+  ), [isInv, rows, allUbicaciones]);
 
   const exportPath = isInv
     ? `/inventario/exportar${searchParams.toString() ? '?' + searchParams.toString() : ''}`
@@ -922,7 +1114,17 @@ function InventarioBoard({ ambito, title, defaults }) {
                             : <>{r.codigo ? `${r.codigo} · ` : ''}{catLabel(r.categoria)}</>}
                         </div>
                       </div>
-                      {isInv && <Badge v={r.estado} />}
+                      {isInv && (
+                        <InlineComboCell
+                          value={r.estado}
+                          display={<Badge v={r.estado} />}
+                          options={estadoOptions}
+                          required
+                          placeholder="Buscar estado…"
+                          canEdit={can(ambito, 'modificar') && !isLocked(r)}
+                          onSave={(val) => patchRowInline(r, { estado: val }, `Estado actualizado a ${formatLabel(val)}`)}
+                        />
+                      )}
                     </div>
 
                     <div className="tile-fields">
@@ -931,7 +1133,7 @@ function InventarioBoard({ ambito, title, defaults }) {
                         .map((c) => {
                           const rawTxt = formatPlainVal(getVal(r, c), c);
                           return (
-                            <div key={c.clave} className="tile-kv">
+                            <div key={c.clave} className={`tile-kv${c.clave === 'ubicacion' ? ' tile-kv-full' : ''}`}>
                               <span className="tk" title={c.etiqueta}>{c.etiqueta}</span>
                               <span className="tv" title={rawTxt}>{renderCell(r, c)}</span>
                             </div>
