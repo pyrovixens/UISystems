@@ -26,11 +26,26 @@ export const RESOURCES = {
     table: 'implementos',
     fields: ['codigo', 'nombre', 'categoria', 'descripcion', 'vida_util_meses', 'extras_json'],
     required: ['nombre'],
-    list: 'SELECT i.* FROM implementos i',
+    list: `SELECT i.*,
+            CAST(COALESCE((SELECT SUM(inv.cantidad_esperada) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS total_esperado,
+            CAST(COALESCE((SELECT SUM(inv.cantidad_actual) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS total_actual,
+            CAST(COALESCE((SELECT SUM(inv.cantidad_actual - inv.cantidad_esperada) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS diferencia_total,
+            CAST(COALESCE((SELECT SUM(CASE WHEN inv.cantidad_esperada > inv.cantidad_actual THEN inv.cantidad_esperada - inv.cantidad_actual ELSE 0 END) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS total_faltantes,
+            CAST(COALESCE((SELECT SUM(CASE WHEN inv.cantidad_actual > inv.cantidad_esperada THEN inv.cantidad_actual - inv.cantidad_esperada ELSE 0 END) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS total_sobrantes,
+            CAST(COALESCE((SELECT COUNT(DISTINCT inv.unidad_id) FROM inventario inv WHERE inv.implemento_id = i.id), 0) AS INTEGER) AS total_unidades,
+            CAST(COALESCE((SELECT COUNT(*) FROM inventario inv WHERE inv.implemento_id = i.id AND (inv.cantidad_actual < inv.cantidad_esperada OR inv.estado = 'faltante')), 0) AS INTEGER) AS registros_faltantes
+           FROM implementos i`,
     order: 'i.nombre',
     filters: { categoria: 'i.categoria' },
     extraWhere: (query, where) => {
       if (query.sin_codigo === '1') where.push("(i.codigo IS NULL OR TRIM(i.codigo) = '')");
+      if (query.con_faltantes === '1') {
+        where.push("EXISTS (SELECT 1 FROM inventario inv WHERE inv.implemento_id = i.id AND (inv.cantidad_actual < inv.cantidad_esperada OR inv.estado = 'faltante'))");
+      }
+      if (query.con_cruce === '1') {
+        where.push(`EXISTS (SELECT 1 FROM inventario inv WHERE inv.implemento_id = i.id AND (inv.cantidad_actual < inv.cantidad_esperada OR inv.estado = 'faltante'))
+          AND EXISTS (SELECT 1 FROM inventario inv2 WHERE inv2.implemento_id = i.id AND inv2.cantidad_actual > inv2.cantidad_esperada)`);
+      }
     },
   },
   inventario: {

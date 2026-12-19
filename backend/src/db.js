@@ -59,6 +59,10 @@ export const DEFAULT_CAMPOS = {
     ['codigo', 'Código', 'text', 1],
     ['nombre', 'Nombre', 'text', 1],
     ['categoria', 'Categoría', 'text', 1],
+    ['total_esperado', 'Esperado', 'number', 1],
+    ['total_actual', 'Existencia Total', 'number', 1],
+    ['total_faltantes', 'Faltantes', 'number', 1],
+    ['total_unidades', 'Unidades', 'number', 1],
     ['vida_util_meses', 'Vida útil (meses)', 'number', 1],
     ['descripcion', 'Descripción', 'text', 1],
   ],
@@ -669,7 +673,7 @@ async function runInitDb() {
     }
   }
 
-  // Semilla idempotente de celdas configurables por defecto
+  // Semilla idempotente de celdas configurables por defecto (y asegura nuevas columnas base en bases existentes)
   const camposCount = Number((await db.get('SELECT COUNT(*) AS n FROM inventario_campos'))?.n || 0);
   if (!camposCount) {
     for (const [ambito, list] of Object.entries(DEFAULT_CAMPOS)) {
@@ -680,6 +684,19 @@ async function runInitDb() {
           ambito, clave, etiqueta, tipo, visible, idx,
         );
       }
+    }
+  } else {
+    const newImpCols = [
+      ['total_esperado', 'Esperado', 'number', 1, 3],
+      ['total_actual', 'Existencia Total', 'number', 1, 4],
+      ['total_faltantes', 'Faltantes', 'number', 1, 5],
+      ['total_unidades', 'Unidades', 'number', 1, 6],
+    ];
+    for (const [clave, etiqueta, tipo, visible, orden] of newImpCols) {
+      await db.run(
+        "INSERT INTO inventario_campos (ambito, clave, etiqueta, tipo, visible, orden, sistema) VALUES ('implementos',?,?,?,?,?,1) ON CONFLICT (ambito, clave) DO NOTHING",
+        clave, etiqueta, tipo, visible, orden,
+      );
     }
   }
 

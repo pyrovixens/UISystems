@@ -764,6 +764,13 @@ export async function buildImplementosExcel(rows, { plantilla = false } = {}) {
     { header: 'codigo', key: 'codigo', width: 16 },
     { header: 'nombre', key: 'nombre', width: 32 },
     { header: 'categoria', key: 'categoria', width: 18 },
+    ...(plantilla ? [] : [
+      { header: 'total_esperado', key: 'total_esperado', width: 15 },
+      { header: 'total_actual', key: 'total_actual', width: 16 },
+      { header: 'total_faltantes', key: 'total_faltantes', width: 15 },
+      { header: 'total_sobrantes', key: 'total_sobrantes', width: 15 },
+      { header: 'total_unidades', key: 'total_unidades', width: 14 },
+    ]),
     { header: 'vida_util_meses', key: 'vida_util_meses', width: 18 },
     { header: 'descripcion', key: 'descripcion', width: 38 },
   ];
@@ -774,10 +781,20 @@ export async function buildImplementosExcel(rows, { plantilla = false } = {}) {
     ws.addRow({ codigo: '', nombre: 'Guantes de rescate', categoria: 'epp', vida_util_meses: 24, descripcion: 'Código opcional (puedes ingresarlo después)' });
   } else {
     for (const r of rows) {
-      ws.addRow({
-        codigo: r.codigo || '', nombre: r.nombre, categoria: r.categoria || 'herramienta',
-        vida_util_meses: r.vida_util_meses ?? '', descripcion: r.descripcion || '',
+      const row = ws.addRow({
+        codigo: r.codigo || '',
+        nombre: r.nombre,
+        categoria: r.categoria || 'herramienta',
+        total_esperado: r.total_esperado ?? 0,
+        total_actual: r.total_actual ?? 0,
+        total_faltantes: r.total_faltantes ?? 0,
+        total_sobrantes: r.total_sobrantes ?? 0,
+        total_unidades: r.total_unidades ?? 0,
+        vida_util_meses: r.vida_util_meses ?? '',
+        descripcion: r.descripcion || '',
       });
+      if (r.total_faltantes > 0) row.getCell('total_faltantes').font = { bold: true, color: { argb: 'FFB91C1C' } };
+      if (r.total_sobrantes > 0) row.getCell('total_sobrantes').font = { bold: true, color: { argb: 'FF15803D' } };
     }
   }
 

@@ -817,6 +817,184 @@ export function createApp() {
     res.json({ ok: true, eliminados: deleted });
   }));
 
+  // ---------- Consolidado de Inventario General y Cruce de Faltantes ----------
+  api.get('/implementos/cruce-faltantes', can('implementos', 'leer'), wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
+    const invRows = await db.all(
+      `SELECT inv.id AS inventario_id, inv.implemento_id, inv.unidad_id,
+              inv.cantidad_esperada, inv.cantidad_actual, inv.estado, inv.ubicacion, inv.numero_serie,
+              i.codigo, i.nombre, i.categoria,
+              u.codigo AS unidad_codigo, u.nombre AS unidad, u.cuartel_id,
+              COALESCE(c.nombre, 'Sin cuartel') AS cuartel
+       FROM inventario inv
+       JOIN implementos i ON i.id = inv.implemento_id
+       JOIN unidades u ON u.id = inv.unidad_id
+       LEFT JOIN cuarteles c ON c.id = u.cuartel_id
+       ORDER BY i.nombre, c.nombre, u.nombre`,
+    );
+
+    const byImp = new Map();
+    for (const r of invRows) {
+      if (!byImp.has(r.implemento_id)) {
+        byImp.set(r.implemento_id, {
+          id: r.implemento_id,
+          codigo: r.codigo || null,
+          nombre: r.nombre,
+          categoria: r.categoria,
+          total_esperado: 0,
+          total_actual: 0,
+          total_faltantes: 0,
+          total_sobrantes: 0,
+          faltantes_detalle: [],
+          sobrantes_detalle: [],
+          otras_ubicaciones: [],
+        });
+      }
+      const g = byImp.get(r.implemento_id);
+      const esp = Number(r.cantidad_esperada) || 0;
+      const act = Number(r.cantidad_actual) || 0;
+      const dif = act - esp;
+      g.total_esperado += esp;
+      g.total_actual += act;
+
+      const entry = {
+        inventario_id: r.inventario_id,
+        unidad_id: r.unidad_id,
+        unidad_codigo: r.unidad_codigo || null,
+        unidad: r.unidad,
+        cuartel_id: r.cuartel_id || null,
+        cuartel: r.cuartel,
+        ubicacion: r.ubicacion || null,
+        esperado: esp,
+        actual: act,
+        diferencia: dif,
+        estado: r.estado,
+      };
+
+      if (dif < 0 || r.estado === 'faltante') {
+        const faltan = dif < 0 ? Math.abs(dif) : Math.max(esp, 1);
+        g.total_faltantes += dif < 0 ? Math.abs(dif) : 0;
+        g.faltantes_detalle.push({ ...entry, faltan });
+      } else if (dif > 0) {
+        g.total_sobrantes += dif;
+        g.sobrantes_detalle.push({ ...entry, sobran: dif });
+      } else if (act > 0) {
+        g.otras_ubicaciones.push(entry);
+      }
+    }
+
+    const items = [...byImp.values()]
+      .filter((g) => g.faltantes_detalle.length > 0)
+      .map((g) => {
+        const cruce_posible = Math.min(g.total_faltantes, g.total_sobrantes);
+        const faltante_neto = Math.max(0, g.total_faltantes - g.total_sobrantes);
+        const estado_cruce = g.total_faltantes > 0 && g.total_sobrantes >= g.total_faltantes
+          ? 'cubrible'
+          : (cruce_posible > 0 ? 'parcial' : 'reposicion');
+        return {
+          ...g,
+          diferencia_total: g.total_actual - g.total_esperado,
+          cruce_posible,
+          faltante_neto,
+          estado_cruce,
+        };
+      })
+      .sort((a, b) => (b.cruce_posible - a.cruce_posible) || (b.total_faltantes - a.total_faltantes) || a.nombre.localeCompare(b.nombre, 'es'));
+
+    const resumen = {
+      items_con_faltante: items.length,
+      total_unidades_faltantes: items.reduce((s, x) => s + x.total_faltantes, 0),
+      total_sobrantes_cruzables: items.reduce((s, x) => s + x.total_sobrantes, 0),
+      cubribles_por_cruce: items.reduce((s, x) => s + x.cruce_posible, 0),
+      faltante_neto_real: items.reduce((s, x) => s + x.faltante_neto, 0),
+      items_con_cruce: items.filter((x) => x.cruce_posible > 0).length,
+    };
+
+    res.json({ resumen, items });
+  }));
+
+  api.get('/implementos/:id/distribucion', can('implementos', 'leer'), wrap(async (req, res) => {
+    assertGlobalAccess(req.user);
+    const imp = await db.get('SELECT * FROM implementos WHERE id = ?', req.params.id);
+    if (!imp) throw fail(404, 'Implemento no encontrado');
+
+    const rows = await db.all(
+      `SELECT inv.id AS inventario_id, inv.unidad_id, inv.cantidad_esperada, inv.cantidad_actual,
+              (inv.cantidad_actual - inv.cantidad_esperada) AS diferencia,
+              inv.estado, inv.ubicacion, inv.numero_serie, inv.fecha_vencimiento,
+              u.codigo AS unidad_codigo, u.nombre AS unidad, u.cuartel_id,
+              COALESCE(c.nombre, 'Sin cuartel') AS cuartel
+       FROM inventario inv
+       JOIN unidades u ON u.id = inv.unidad_id
+       LEFT JOIN cuarteles c ON c.id = u.cuartel_id
+       WHERE inv.implemento_id = ?
+       ORDER BY c.nombre, u.nombre, COALESCE(inv.ubicacion, '~')`,
+      imp.id,
+    );
+
+    const cuartelMap = new Map();
+    const unidades_faltantes = [];
+    const unidades_sobrantes = [];
+    let esperado = 0;
+    let actual = 0;
+    let faltantes = 0;
+    let sobrantes = 0;
+    const unidadIds = new Set();
+
+    for (const r of rows) {
+      const esp = Number(r.cantidad_esperada) || 0;
+      const act = Number(r.cantidad_actual) || 0;
+      const dif = act - esp;
+      esperado += esp;
+      actual += act;
+      unidadIds.add(r.unidad_id);
+      if (dif < 0 || r.estado === 'faltante') {
+        const f = dif < 0 ? Math.abs(dif) : 0;
+        faltantes += f;
+        unidades_faltantes.push({ ...r, faltan: f || Math.max(esp, 1) });
+      } else if (dif > 0) {
+        sobrantes += dif;
+        unidades_sobrantes.push({ ...r, sobran: dif });
+      }
+      const ck = r.cuartel_id ? String(r.cuartel_id) : '__none__';
+      if (!cuartelMap.has(ck)) {
+        cuartelMap.set(ck, { cuartel_id: r.cuartel_id || null, cuartel: r.cuartel, _u: new Set(), esperado: 0, actual: 0, faltantes: 0, sobrantes: 0 });
+      }
+      const cg = cuartelMap.get(ck);
+      cg._u.add(r.unidad_id);
+      cg.esperado += esp;
+      cg.actual += act;
+      if (dif < 0) cg.faltantes += Math.abs(dif);
+      if (dif > 0) cg.sobrantes += dif;
+    }
+
+    const por_cuartel = [...cuartelMap.values()].map(({ _u, ...rest }) => ({
+      ...rest,
+      unidades: _u.size,
+      diferencia: rest.actual - rest.esperado,
+    }));
+
+    const cruce_posible = Math.min(faltantes, sobrantes);
+    res.json({
+      implemento: imp,
+      totales: {
+        esperado,
+        actual,
+        diferencia: actual - esperado,
+        faltantes,
+        sobrantes,
+        cruce_posible,
+        faltante_neto: Math.max(0, faltantes - sobrantes),
+        unidades: unidadIds.size,
+        cuarteles: por_cuartel.length,
+      },
+      por_cuartel,
+      por_unidad: rows,
+      unidades_faltantes,
+      unidades_sobrantes,
+    });
+  }));
+
   // ---------- CRUD genérico ----------
   for (const [name, cfg] of Object.entries(RESOURCES)) {
     const alias = cfg.alias;
@@ -2179,24 +2357,33 @@ export function createApp() {
     const lbl = (k, fb) => campos.find((c) => c.clave === k)?.etiqueta || fb;
     const customs = campos.filter((c) => !c.sistema);
     const cols = [
-      { header: lbl('codigo', 'Código'), key: 'codigo', width: 65 },
-      { header: lbl('nombre', 'Nombre'), key: 'nombre', width: 150 },
-      { header: lbl('categoria', 'Categoría'), key: 'categoria', width: 85 },
-      { header: lbl('vida_util_meses', 'Vida útil (m)'), key: 'vida_util_meses', width: 65 },
-      { header: lbl('descripcion', 'Descripción'), key: 'descripcion', width: 175 },
-      ...customs.map((c) => ({ header: c.etiqueta, key: c.clave, width: 80 })),
+      { header: lbl('codigo', 'Código'), key: 'codigo', width: 58 },
+      { header: lbl('nombre', 'Nombre'), key: 'nombre', width: 140 },
+      { header: lbl('categoria', 'Categoría'), key: 'categoria', width: 76 },
+      { header: lbl('total_esperado', 'Esperado'), key: 'total_esperado', width: 48 },
+      { header: lbl('total_actual', 'Existencia'), key: 'total_actual', width: 52 },
+      { header: lbl('total_faltantes', 'Faltantes'), key: 'total_faltantes', width: 50, color: (v) => (Number(v) > 0 ? '#b91c1c' : '#15803d') },
+      { header: lbl('total_unidades', 'Unid.'), key: 'total_unidades', width: 38 },
+      { header: lbl('vida_util_meses', 'Vida útil'), key: 'vida_util_meses', width: 48 },
+      { header: lbl('descripcion', 'Descripción'), key: 'descripcion', width: 130 },
+      ...customs.map((c) => ({ header: c.etiqueta, key: c.clave, width: 72 })),
     ];
-    pdfResponse(res, `inventario-general-${todayDate(0)}.pdf`, 'Inventario General de Implementos', (doc) => {
+    const sumEsp = items.reduce((a, x) => a + (Number(x.total_esperado) || 0), 0);
+    const sumAct = items.reduce((a, x) => a + (Number(x.total_actual) || 0), 0);
+    const sumFal = items.reduce((a, x) => a + (Number(x.total_faltantes) || 0), 0);
+    const sumCru = items.reduce((a, x) => a + Math.min(Number(x.total_faltantes) || 0, Number(x.total_sobrantes) || 0), 0);
+    pdfResponse(res, `inventario-general-${todayDate(0)}.pdf`, 'Inventario General Consolidado', (doc) => {
       kv(doc, [
         ...(req.query.categoria ? [['Categoría', req.query.categoria]] : [['Categoría', 'Todas']]),
-        ['Total de registros', String(items.length)],
+        ['Recursos registrados', String(items.length)],
+        ['Consolidado global', `Esperado: ${sumEsp} · Existencia Total: ${sumAct} · Faltantes: ${sumFal} · Cubrible por cruce: ${sumCru}`],
       ]);
       table(doc, cols, items.map((raw) => {
         const r = parseExtrasRow(raw);
         const exVals = Object.fromEntries(customs.map((c) => [c.clave, c.tipo === 'checkbox' ? (r.extras?.[c.clave] ? 'Sí' : 'No') : (r.extras?.[c.clave] ?? '-')]));
         return { ...r, ...exVals };
       }));
-    }, { landscape: customs.length > 0 });
+    }, { landscape: true });
   }));
 
   pdf.get('/chequeo/:id', wrap(async (req, res) => {

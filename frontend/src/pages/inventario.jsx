@@ -444,6 +444,271 @@ export function AsignarCodigoModal({ implementoId, nombre, codigoActual = '', on
   );
 }
 
+function DistribucionImplementoModal({ implementoId, nombre, onClose }) {
+  const { can } = useAuth();
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api(`/implementos/${implementoId}/distribucion`)
+      .then(setData)
+      .catch((e) => setErr(e.message));
+  }, [implementoId]);
+
+  const t = data?.totales;
+
+  return (
+    <Modal
+      title={`Distribución y Cruce · ${data?.implemento?.nombre || nombre}`}
+      large
+      onClose={onClose}
+      footer={(close) => (
+        <>
+          <Link to={`/inventario?q=${encodeURIComponent(data?.implemento?.nombre || nombre || '')}`} className="btn" onClick={() => close()}>
+            Ver en Inventario por Unidad
+          </Link>
+          <button type="button" className="btn primary" onClick={() => close()}>Cerrar</button>
+        </>
+      )}
+    >
+      {err && <div className="error">{err}</div>}
+      {!data && !err && <p className="muted">Calculando totales y cruce de faltantes…</p>}
+      {data && t && (
+        <>
+          <div className="meta-grid" style={{ marginBottom: 12 }}>
+            <div className="meta-item"><div className="k">Esperado Total</div><div className="v">{t.esperado}</div></div>
+            <div className="meta-item"><div className="k">Existencia Total</div><div className="v"><b>{t.actual}</b></div></div>
+            <div className="meta-item">
+              <div className="k">Faltantes</div>
+              <div className="v" style={{ color: t.faltantes > 0 ? 'var(--danger)' : 'var(--verde)' }}>{t.faltantes}</div>
+            </div>
+            <div className="meta-item">
+              <div className="k">Sobrantes</div>
+              <div className="v" style={{ color: t.sobrantes > 0 ? 'var(--verde)' : undefined }}>{t.sobrantes}</div>
+            </div>
+            <div className="meta-item">
+              <div className="k">Cubrible por Cruce</div>
+              <div className="v" style={{ color: t.cruce_posible > 0 ? 'var(--ambar)' : undefined }}>{t.cruce_posible}</div>
+            </div>
+            <div className="meta-item">
+              <div className="k">Faltante Neto Real</div>
+              <div className="v" style={{ color: t.faltante_neto > 0 ? 'var(--danger)' : 'var(--verde)' }}>{t.faltante_neto}</div>
+            </div>
+          </div>
+
+          {t.cruce_posible > 0 && (
+            <div className="info-banner" style={{ marginBottom: 12 }}>
+              <span className="inline-ico-text">
+                <Icon name="info" size={14} />
+                <b>Cruce disponible:</b> se pueden cubrir <b>{t.cruce_posible}</b> unidad(es) faltante(s) trasladando sobrantes desde{' '}
+                {data.unidades_sobrantes.map((u) => `${u.unidad} (+${u.sobran})`).join(', ')} hacia{' '}
+                {data.unidades_faltantes.map((u) => `${u.unidad} (-${u.faltan})`).join(', ')}.
+              </span>
+            </div>
+          )}
+
+          {t.faltante_neto > 0 && (
+            <div className="error" style={{ marginBottom: 12 }}>
+              Faltante neto real de <b>{t.faltante_neto}</b> unidad(es) en el consolidado global (requiere reposición externa o bodega).
+            </div>
+          )}
+
+          {data.por_cuartel.length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontWeight: 600, fontSize: '0.86rem', marginBottom: 6 }}>Consolidado por Cuartel ({data.por_cuartel.length})</div>
+              <div className="table-wrap">
+                <table className="responsive">
+                  <thead>
+                    <tr><th>Cuartel</th><th>Unidades</th><th>Esperado</th><th>Existencia</th><th>Dif.</th><th>Faltantes</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.por_cuartel.map((c) => (
+                      <tr key={c.cuartel}>
+                        <td data-label="Cuartel"><b>{c.cuartel}</b></td>
+                        <td data-label="Unidades">{c.unidades}</td>
+                        <td data-label="Esperado">{c.esperado}</td>
+                        <td data-label="Existencia"><b>{c.actual}</b></td>
+                        <td data-label="Dif."><b style={{ color: c.diferencia ? (c.diferencia < 0 ? 'var(--danger)' : 'var(--verde)') : 'var(--verde)' }}>{c.diferencia > 0 ? '+' : ''}{c.diferencia}</b></td>
+                        <td data-label="Faltantes"><b style={{ color: c.faltantes > 0 ? 'var(--danger)' : 'var(--verde)' }}>{c.faltantes}</b></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <div style={{ fontWeight: 600, fontSize: '0.86rem', marginBottom: 6 }}>Detalle por Unidad / Lugar ({data.por_unidad.length})</div>
+            {data.por_unidad.length === 0 ? (
+              <p className="muted">Este recurso aún no ha sido asignado a ninguna unidad o cuartel.</p>
+            ) : (
+              <div className="table-wrap" style={{ maxHeight: 280, overflowY: 'auto' }}>
+                <table className="responsive">
+                  <thead>
+                    <tr><th>Unidad</th><th>Cuartel</th><th>Ubicación</th><th>Esp.</th><th>Act.</th><th>Dif.</th><th>Estado</th></tr>
+                  </thead>
+                  <tbody>
+                    {data.por_unidad.map((u) => (
+                      <tr key={u.inventario_id}>
+                        <td data-label="Unidad">
+                          {can('unidades') ? <Link to={`/unidades/${u.unidad_id}`} className="link-primary" onClick={onClose}>{u.unidad}</Link> : u.unidad}
+                        </td>
+                        <td data-label="Cuartel">{u.cuartel}</td>
+                        <td data-label="Ubicación">{u.ubicacion || <span className="muted">Sin asignar</span>}</td>
+                        <td data-label="Esp.">{u.cantidad_esperada}</td>
+                        <td data-label="Act."><b>{u.cantidad_actual}</b></td>
+                        <td data-label="Dif."><b style={{ color: u.diferencia < 0 ? 'var(--danger)' : 'var(--verde)' }}>{u.diferencia > 0 ? '+' : ''}{u.diferencia}</b></td>
+                        <td data-label="Estado"><Badge v={u.estado} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function CruceFaltantesModal({ catLabel, onClose, onSelectImp }) {
+  const { can } = useAuth();
+  const [data, setData] = useState(null);
+  const [filtro, setFiltro] = useState('todos'); // todos | cruce | reposicion
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    api('/implementos/cruce-faltantes')
+      .then(setData)
+      .catch((e) => setErr(e.message));
+  }, []);
+
+  const items = useMemo(() => {
+    const list = data?.items || [];
+    if (filtro === 'cruce') return list.filter((x) => x.cruce_posible > 0);
+    if (filtro === 'reposicion') return list.filter((x) => x.faltante_neto > 0);
+    return list;
+  }, [data, filtro]);
+
+  const r = data?.resumen;
+
+  return (
+    <Modal
+      title="Cruce de Faltantes entre Unidades y Cuarteles"
+      large
+      onClose={onClose}
+      footer={(close) => <button type="button" className="btn primary" onClick={() => close()}>Cerrar</button>}
+    >
+      <div className="info-banner" style={{ marginBottom: 12 }}>
+        Compara automáticamente las unidades con <b>faltantes</b> frente a las unidades y cuarteles que tienen <b>sobrantes o stock disponible</b> del mismo recurso para facilitar traslados y detectar faltantes netos reales.
+      </div>
+
+      {err && <div className="error">{err}</div>}
+      {!data && !err && <p className="muted">Analizando inventario global de unidades y cuarteles…</p>}
+
+      {data && r && (
+        <>
+          <div className="meta-grid" style={{ marginBottom: 12 }}>
+            <div className="meta-item"><div className="k">Recursos con Faltante</div><div className="v">{r.items_con_faltante}</div></div>
+            <div className="meta-item"><div className="k">Unidades Faltantes</div><div className="v" style={{ color: r.total_unidades_faltantes ? 'var(--danger)' : 'var(--verde)' }}>{r.total_unidades_faltantes}</div></div>
+            <div className="meta-item"><div className="k">Cubribles por Cruce</div><div className="v" style={{ color: r.cubribles_por_cruce ? 'var(--verde)' : undefined }}>{r.cubribles_por_cruce}</div></div>
+            <div className="meta-item"><div className="k">Faltante Neto Real</div><div className="v" style={{ color: r.faltante_neto_real ? 'var(--danger)' : 'var(--verde)' }}>{r.faltante_neto_real}</div></div>
+          </div>
+
+          {r.items_con_faltante > 0 && (
+            <div className="quick-strip" style={{ marginBottom: 10 }}>
+              <button type="button" className={`quick-chip${filtro === 'todos' ? ' active' : ''}`} onClick={() => setFiltro('todos')}>
+                Todos <b>{r.items_con_faltante}</b>
+              </button>
+              <button type="button" className={`quick-chip${filtro === 'cruce' ? ' active' : ''}`} onClick={() => setFiltro('cruce')}>
+                Con cruce disponible <b>{r.items_con_cruce}</b>
+              </button>
+              <button type="button" className={`quick-chip${filtro === 'reposicion' ? ' active' : ''}`} onClick={() => setFiltro('reposicion')}>
+                Requieren reposición <b>{data.items.filter((x) => x.faltante_neto > 0).length}</b>
+              </button>
+            </div>
+          )}
+
+          {!items.length ? (
+            <div className="card muted" style={{ textAlign: 'center', padding: '1.5rem' }}>
+              {r.items_con_faltante === 0
+                ? 'No existen faltantes registrados en ninguna unidad o cuartel.'
+                : 'Sin ítems para el filtro seleccionado.'}
+            </div>
+          ) : (
+            <div style={{ maxHeight: 400, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {items.map((it) => (
+                <div key={it.id} className="card" style={{ marginBottom: 0, padding: '12px 14px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <b>{it.nombre}</b>
+                        {it.codigo && <span className="muted" style={{ fontSize: '0.78rem' }}>{it.codigo}</span>}
+                        <span className="badge" style={{ fontSize: '0.72rem' }}>{catLabel(it.categoria)}</span>
+                        {it.estado_cruce === 'cubrible' && <span className="badge b-crear">Cubrible por cruce ({it.cruce_posible})</span>}
+                        {it.estado_cruce === 'parcial' && <span className="badge b-media">Cruce parcial ({it.cruce_posible} de {it.total_faltantes})</span>}
+                        {it.estado_cruce === 'reposicion' && <span className="badge b-error">Requiere reposición ({it.faltante_neto})</span>}
+                      </div>
+                      <div className="muted" style={{ fontSize: '0.78rem', marginTop: 2 }}>
+                        Consolidado global: <b>{it.total_actual}</b> existentes / <b>{it.total_esperado}</b> esperados
+                      </div>
+                    </div>
+                    <div className="actions">
+                      <button type="button" className="btn sm" onClick={() => onSelectImp({ id: it.id, nombre: it.nombre })}>
+                        Detalle
+                      </button>
+                      <Link to={`/inventario?q=${encodeURIComponent(it.nombre)}`} className="btn sm primary" onClick={onClose}>
+                        Gestionar
+                      </Link>
+                    </div>
+                  </div>
+
+                  <div className="form-grid" style={{ gap: 10 }}>
+                    <div>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--danger)', marginBottom: 4 }}>Dónde falta</div>
+                      {it.faltantes_detalle.map((f) => (
+                        <div key={f.inventario_id} style={{ fontSize: '0.82rem', marginBottom: 3 }}>
+                          • {can('unidades') ? <Link to={`/unidades/${f.unidad_id}`} className="link-primary" onClick={onClose}>{f.unidad}</Link> : <b>{f.unidad}</b>}
+                          <span className="muted"> ({f.cuartel}{f.ubicacion ? ` · ${f.ubicacion}` : ''})</span>: {f.actual}/{f.esperado}{' '}
+                          <b style={{ color: 'var(--danger)' }}>(-{f.faltan})</b>
+                        </div>
+                      ))}
+                    </div>
+                    <div>
+                      <div style={{ fontSize: '0.75rem', fontWeight: 600, color: it.sobrantes_detalle.length ? 'var(--verde)' : 'var(--gris)', marginBottom: 4 }}>
+                        {it.sobrantes_detalle.length ? 'Sobrantes disponibles para cruce' : 'Otras unidades con stock'}
+                      </div>
+                      {it.sobrantes_detalle.length > 0 ? (
+                        it.sobrantes_detalle.map((s) => (
+                          <div key={s.inventario_id} style={{ fontSize: '0.82rem', marginBottom: 3 }}>
+                            • {can('unidades') ? <Link to={`/unidades/${s.unidad_id}`} className="link-primary" onClick={onClose}>{s.unidad}</Link> : <b>{s.unidad}</b>}
+                            <span className="muted"> ({s.cuartel}{s.ubicacion ? ` · ${s.ubicacion}` : ''})</span>: {s.actual}/{s.esperado}{' '}
+                            <b style={{ color: 'var(--verde)' }}>(+{s.sobran})</b>
+                          </div>
+                        ))
+                      ) : it.otras_ubicaciones.length > 0 ? (
+                        it.otras_ubicaciones.slice(0, 4).map((o) => (
+                          <div key={o.inventario_id} style={{ fontSize: '0.82rem', marginBottom: 3 }}>
+                            • {o.unidad} <span className="muted">({o.cuartel}{o.ubicacion ? ` · ${o.ubicacion}` : ''})</span>: {o.actual} en stock
+                          </div>
+                        ))
+                      ) : (
+                        <div className="muted" style={{ fontSize: '0.8rem' }}>Sin sobrantes ni existencias en otras unidades.</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function InventarioBoard({ ambito, title, defaults }) {
   const isInv = ambito === 'inventario';
   const { can, user } = useAuth();
@@ -468,6 +733,8 @@ function InventarioBoard({ ambito, title, defaults }) {
 
   const [edit, setEdit] = useState(null);
   const [codigoTarget, setCodigoTarget] = useState(null);
+  const [distribTarget, setDistribTarget] = useState(null);
+  const [showCruce, setShowCruce] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
   const [showCategorias, setShowCategorias] = useState(false);
   const [impExcel, setImpExcel] = useState(false);
@@ -491,6 +758,8 @@ function InventarioBoard({ ambito, title, defaults }) {
   } : {
     categoria: searchParams.get('categoria') || '',
     sin_codigo: searchParams.get('sin_codigo') || '',
+    con_faltantes: searchParams.get('con_faltantes') || '',
+    con_cruce: searchParams.get('con_cruce') || '',
   };
   const fvKey = JSON.stringify(fv);
 
@@ -591,9 +860,35 @@ function InventarioBoard({ ambito, title, defaults }) {
 
   const quickCounts = useMemo(() => {
     if (!isInv) {
+      let sumEsp = 0;
+      let sumAct = 0;
+      let sumFal = 0;
+      let sumCruce = 0;
+      let conFaltantes = 0;
+      let conCruce = 0;
+      for (const r of rows) {
+        const esp = Number(r.total_esperado) || 0;
+        const act = Number(r.total_actual) || 0;
+        const fal = Number(r.total_faltantes) || 0;
+        const sob = Number(r.total_sobrantes) || 0;
+        const regFal = Number(r.registros_faltantes) || 0;
+        sumEsp += esp;
+        sumAct += act;
+        sumFal += fal;
+        const cruce = Math.min(fal, sob);
+        sumCruce += cruce;
+        if (fal > 0 || regFal > 0) conFaltantes++;
+        if (cruce > 0) conCruce++;
+      }
       return {
         total: rows.length,
         sin_codigo: rows.filter((r) => !r.codigo || !String(r.codigo).trim()).length,
+        con_faltantes: conFaltantes,
+        con_cruce: conCruce,
+        sum_esperado: sumEsp,
+        sum_actual: sumAct,
+        sum_faltantes: sumFal,
+        sum_cruce: sumCruce,
       };
     }
     const hoyPlus30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
@@ -851,12 +1146,77 @@ function InventarioBoard({ ambito, title, defaults }) {
         </span>
       );
     }
+    if (!isInv && c.clave === 'total_actual') {
+      return (
+        <button
+          type="button"
+          className="inline-cell-btn"
+          title="Ver distribución por cuartel y unidad"
+          onClick={(e) => { e.stopPropagation(); setDistribTarget({ id: r.id, nombre: r.nombre }); }}
+        >
+          <b>{Number(r.total_actual) || 0}</b>
+        </button>
+      );
+    }
+    if (!isInv && c.clave === 'total_esperado') {
+      return Number(r.total_esperado) || 0;
+    }
+    if (!isInv && c.clave === 'total_faltantes') {
+      const fal = Number(r.total_faltantes) || 0;
+      const sob = Number(r.total_sobrantes) || 0;
+      const cruce = Math.min(fal, sob);
+      if (fal > 0 || Number(r.registros_faltantes) > 0) {
+        return (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="badge b-error"
+              style={{ border: 'none', cursor: 'pointer' }}
+              title="Ver detalle de faltantes y cruce por unidad"
+              onClick={(e) => { e.stopPropagation(); setDistribTarget({ id: r.id, nombre: r.nombre }); }}
+            >
+              -{fal || r.registros_faltantes}
+            </button>
+            {cruce > 0 && (
+              <button
+                type="button"
+                className="badge b-crear"
+                style={{ border: 'none', cursor: 'pointer' }}
+                title={`${cruce} unidad(es) cubrible(s) por sobrantes en otras unidades`}
+                onClick={(e) => { e.stopPropagation(); setDistribTarget({ id: r.id, nombre: r.nombre }); }}
+              >
+                Cruce +{cruce}
+              </button>
+            )}
+          </span>
+        );
+      }
+      return <span style={{ color: 'var(--verde)', fontWeight: 600 }}>0</span>;
+    }
+    if (!isInv && c.clave === 'total_unidades') {
+      const uCnt = Number(r.total_unidades) || 0;
+      return (
+        <button
+          type="button"
+          className="inline-cell-btn"
+          title="Ver distribución en unidades y cuarteles"
+          onClick={(e) => { e.stopPropagation(); setDistribTarget({ id: r.id, nombre: r.nombre }); }}
+        >
+          <span className="badge">{uCnt} {uCnt === 1 ? 'unidad' : 'unidades'}</span>
+        </button>
+      );
+    }
     if (c.clave === 'nombre') return <b>{v || '-'}</b>;
     return formatPlainVal(v, c);
   };
 
   const renderActions = (r) => (
     <div className="actions" style={{ justifyContent: 'flex-end' }}>
+      {!isInv && (
+        <button className="btn sm" title="Ver distribución por cuartel/unidad y cruce de faltantes" onClick={(e) => { e.stopPropagation(); setDistribTarget({ id: r.id, nombre: r.nombre }); }}>
+          <Icon name="building" size={13} /> Detalle
+        </button>
+      )}
       {isInv && can('fallas', 'escribir') && (
         <button className="btn sm" title="Reportar falla" onClick={(e) => { e.stopPropagation(); setFallaItem(r); }}><Icon name="alert" size={13} /> Falla</button>
       )}
@@ -904,6 +1264,11 @@ function InventarioBoard({ ambito, title, defaults }) {
       <div className="page-head">
         <h1>{title} <span className="muted" style={{ fontSize: '0.85rem', fontWeight: 400 }}>({filteredSorted.length})</span></h1>
         <div className="actions">
+          {!isInv && (
+            <button className="btn" title="Ver cruce de faltantes entre unidades y cuarteles" onClick={() => setShowCruce(true)}>
+              <Icon name="alert" size={14} /> Cruce Faltantes{quickCounts?.con_faltantes > 0 ? ` (${quickCounts.con_faltantes})` : ''}
+            </button>
+          )}
           <button className="btn" title="Crear y organizar familias / categorías de recursos" onClick={() => setShowCategorias(true)}><Icon name="layers" size={14} /> Categorías</button>
           {can(ambito, 'modificar') && <button className="btn" title="Configurar celdas y columnas" onClick={() => setShowConfig(true)}><Icon name="settings" size={14} /> Celdas</button>}
           {can('reportes') && <button className="btn" title="Exportar inventario completo a PDF" onClick={() => openPdf(pdfPath)}><Icon name="fileText" size={14} /> PDF</button>}
@@ -959,17 +1324,44 @@ function InventarioBoard({ ambito, title, defaults }) {
           </button>
         </div>
       )}
-      {!isInv && quickCounts && (quickCounts.sin_codigo > 0 || fv.sin_codigo === '1') && (
-        <div className="quick-strip">
-          <button type="button" className={`quick-chip${!fv.sin_codigo ? ' active' : ''}`}
-            onClick={() => setFilter('sin_codigo', '')}>
-            Todos <b>{quickCounts.total}</b>
-          </button>
-          <button type="button" className={`quick-chip${fv.sin_codigo === '1' ? ' active' : ''}`}
-            onClick={() => setFilter('sin_codigo', fv.sin_codigo === '1' ? '' : '1')}>
-            Sin código <b style={{ color: 'var(--ambar)' }}>{quickCounts.sin_codigo}</b>
-          </button>
-        </div>
+      {!isInv && quickCounts && (
+        <>
+          <div className="stats" style={{ marginBottom: 12 }}>
+            <div className="stat"><div className="k">Existencia Total</div><div className="v">{quickCounts.sum_actual}</div></div>
+            <div className="stat"><div className="k">Esperado Total</div><div className="v">{quickCounts.sum_esperado}</div></div>
+            <div className="stat">
+              <div className="k">Faltantes en Unidades</div>
+              <div className="v" style={{ color: quickCounts.sum_faltantes > 0 ? 'var(--danger)' : 'var(--verde)' }}>{quickCounts.sum_faltantes}</div>
+            </div>
+            <div className="stat" style={{ cursor: 'pointer' }} onClick={() => setShowCruce(true)} title="Abrir Cruce de Faltantes">
+              <div className="k">Cubrible por Cruce</div>
+              <div className="v" style={{ color: quickCounts.sum_cruce > 0 ? 'var(--verde)' : undefined }}>{quickCounts.sum_cruce}</div>
+            </div>
+          </div>
+
+          <div className="quick-strip">
+            <button type="button" className={`quick-chip${!fv.sin_codigo && !fv.con_faltantes && !fv.con_cruce ? ' active' : ''}`}
+              onClick={() => { const n = new URLSearchParams(searchParams); n.delete('sin_codigo'); n.delete('con_faltantes'); n.delete('con_cruce'); setSearchParams(n, { replace: true }); }}>
+              Todos <b>{quickCounts.total}</b>
+            </button>
+            <button type="button" className={`quick-chip${fv.con_faltantes === '1' ? ' active' : ''}`}
+              onClick={() => setFilter('con_faltantes', fv.con_faltantes === '1' ? '' : '1')}>
+              Con faltantes <b style={{ color: quickCounts.con_faltantes ? 'var(--danger)' : undefined }}>{quickCounts.con_faltantes}</b>
+            </button>
+            {(quickCounts.con_cruce > 0 || fv.con_cruce === '1') && (
+              <button type="button" className={`quick-chip${fv.con_cruce === '1' ? ' active' : ''}`}
+                onClick={() => setFilter('con_cruce', fv.con_cruce === '1' ? '' : '1')}>
+                Cruce disponible <b style={{ color: 'var(--verde)' }}>{quickCounts.con_cruce}</b>
+              </button>
+            )}
+            {(quickCounts.sin_codigo > 0 || fv.sin_codigo === '1') && (
+              <button type="button" className={`quick-chip${fv.sin_codigo === '1' ? ' active' : ''}`}
+                onClick={() => setFilter('sin_codigo', fv.sin_codigo === '1' ? '' : '1')}>
+                Sin código <b style={{ color: 'var(--ambar)' }}>{quickCounts.sin_codigo}</b>
+              </button>
+            )}
+          </div>
+        </>
       )}
 
       {/* Barra de búsqueda, filtros, ordenamiento rápido y selector de vista */}
@@ -1253,6 +1645,20 @@ function InventarioBoard({ ambito, title, defaults }) {
         <CategoriasModal
           onClose={() => setShowCategorias(false)}
           onChanged={() => loadRows()}
+        />
+      )}
+      {distribTarget && (
+        <DistribucionImplementoModal
+          implementoId={distribTarget.id}
+          nombre={distribTarget.nombre}
+          onClose={() => setDistribTarget(null)}
+        />
+      )}
+      {showCruce && (
+        <CruceFaltantesModal
+          catLabel={catLabel}
+          onClose={() => setShowCruce(false)}
+          onSelectImp={(imp) => { setShowCruce(false); setDistribTarget(imp); }}
         />
       )}
       {impExcel && (

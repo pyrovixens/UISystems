@@ -1170,4 +1170,75 @@ test('flujo completo', async (t) => {
   });
   assert.equal(delBulkDot.status, 200);
   assert.equal(delBulkDot.data.eliminados, 2);
+
+  // ---------- Consolidado en Inventario General y Cruce de Faltantes ----------
+  const impCruce = (await call('/implementos', {
+    method: 'POST', token: freshToken,
+    body: { codigo: 'CR-01', nombre: 'Llave Storz Cruce', categoria: 'herramienta' },
+  })).data;
+  const impNeto = (await call('/implementos', {
+    method: 'POST', token: freshToken,
+    body: { codigo: 'CR-02', nombre: 'Hacha Faltante Neto', categoria: 'herramienta' },
+  })).data;
+
+  // Unidad B-1: faltan 2 Llaves Storz (esperado 5, actual 3); Unidad R-1: sobran 2 (esperado 2, actual 4)
+  assert.equal((await call('/inventario', {
+    method: 'POST', token: freshToken,
+    body: { unidad_id: b1.id, implemento_id: impCruce.id, cantidad_esperada: 5, cantidad_actual: 3, estado: 'bueno', ubicacion: 'Cajonera 1' },
+  })).status, 201);
+  assert.equal((await call('/inventario', {
+    method: 'POST', token: freshToken,
+    body: { unidad_id: r1Unit.id, implemento_id: impCruce.id, cantidad_esperada: 2, cantidad_actual: 4, estado: 'bueno', ubicacion: 'Cajonera 2' },
+  })).status, 201);
+  // Unidad B-1: faltan 3 Hachas sin sobrante en ninguna otra unidad
+  assert.equal((await call('/inventario', {
+    method: 'POST', token: freshToken,
+    body: { unidad_id: b1.id, implemento_id: impNeto.id, cantidad_esperada: 4, cantidad_actual: 1, estado: 'faltante', ubicacion: 'Cajonera 3' },
+  })).status, 201);
+
+  // Totales consolidados en GET /api/implementos
+  const impsCons = (await call('/implementos', { token: freshToken })).data;
+  const crRow = impsCons.find((x) => x.id === impCruce.id);
+  assert.ok(crRow);
+  assert.equal(crRow.total_esperado, 7);
+  assert.equal(crRow.total_actual, 7);
+  assert.equal(crRow.total_faltantes, 2);
+  assert.equal(crRow.total_sobrantes, 2);
+  assert.equal(crRow.total_unidades, 2);
+
+  // Filtros ?con_faltantes=1 y ?con_cruce=1
+  const conFal = (await call('/implementos?con_faltantes=1', { token: freshToken })).data;
+  assert.ok(conFal.some((x) => x.id === impCruce.id));
+  assert.ok(conFal.some((x) => x.id === impNeto.id));
+  const conCru = (await call('/implementos?con_cruce=1', { token: freshToken })).data;
+  assert.ok(conCru.some((x) => x.id === impCruce.id));
+  assert.ok(!conCru.some((x) => x.id === impNeto.id));
+
+  // Distribución detallada por cuartel y unidad
+  const distRes = await call(`/implementos/${impCruce.id}/distribucion`, { token: freshToken });
+  assert.equal(distRes.status, 200);
+  assert.equal(distRes.data.totales.esperado, 7);
+  assert.equal(distRes.data.totales.actual, 7);
+  assert.equal(distRes.data.totales.cruce_posible, 2);
+  assert.equal(distRes.data.totales.faltante_neto, 0);
+  assert.equal(distRes.data.por_unidad.length, 2);
+  assert.ok(distRes.data.por_cuartel.length >= 1);
+
+  // Reporte global de Cruce de Faltantes
+  const cruceRes = await call('/implementos/cruce-faltantes', { token: freshToken });
+  assert.equal(cruceRes.status, 200);
+  const crItem = cruceRes.data.items.find((x) => x.id === impCruce.id);
+  const netoItem = cruceRes.data.items.find((x) => x.id === impNeto.id);
+  assert.equal(crItem.estado_cruce, 'cubrible');
+  assert.equal(crItem.cruce_posible, 2);
+  assert.equal(crItem.faltante_neto, 0);
+  assert.equal(netoItem.estado_cruce, 'reposicion');
+  assert.equal(netoItem.faltante_neto, 3);
+
+  // PDF y Excel de Inventario General consolidado funcionan sin errores
+  const pdfImpGen = await call('/pdf/implementos', { token: freshToken });
+  assert.equal(pdfImpGen.status, 200);
+  assert.equal(Buffer.from(pdfImpGen.data).subarray(0, 4).toString(), '%PDF');
+  const xlsxImpGen = await call('/excel/implementos/exportar', { token: freshToken });
+  assert.equal(xlsxImpGen.status, 200);
 });
