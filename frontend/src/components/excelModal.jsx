@@ -16,6 +16,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
   const [modo, setModo] = useState('actualizar');
   const [crearImplementos, setCrearImplementos] = useState(can('implementos', 'escribir'));
   const [crearUnidades, setCrearUnidades] = useState(false);
+  const [colNombre, setColNombre] = useState('');
   const [preview, setPreview] = useState(null);
   const [loadingPrev, setLoadingPrev] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -23,6 +24,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
 
   const buildQuery = (f) => {
     const qs = new URLSearchParams({ filename: f.name, modo });
+    if (colNombre) qs.set('col_nombre', colNombre);
     if (tipo === 'inventario') {
       if (unidadId) qs.set('unidad_id', unidadId);
       qs.set('crear_implementos', crearImplementos ? '1' : '0');
@@ -41,10 +43,11 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
       .catch((e) => { if (active) { setPreview(null); setErr(e.message); } })
       .finally(() => { if (active) setLoadingPrev(false); });
     return () => { active = false; };
-  }, [file, unidadId, modo, crearImplementos, crearUnidades, tipo]); // eslint-disable-line
+  }, [file, unidadId, modo, crearImplementos, crearUnidades, colNombre, tipo]); // eslint-disable-line
 
   const pickFile = (f) => {
     if (!f) return;
+    setColNombre('');
     setFile(f);
   };
 
@@ -165,10 +168,25 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
             {r.sin_codigo > 0 && <span className="badge b-media">Sin código: {r.sin_codigo} (ingresar después)</span>}
             {r.errores > 0 && <span className="badge b-error">Errores: {r.errores}</span>}
           </div>
-          {r.errores > 0 && preview.columnas_detectadas?.length > 0 && (
-            <p className="muted" style={{ fontSize: '0.78rem', margin: '8px 0 0' }}>
-              Columnas detectadas en el archivo: {preview.columnas_detectadas.join(' · ')}
-            </p>
+          {(r.errores > 0 || colNombre) && preview.columnas_detectadas?.length > 0 && (
+            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <label style={{ marginBottom: 0, fontSize: '0.8rem' }}>
+                Columna con el nombre del implemento:
+              </label>
+              <select
+                value={colNombre}
+                onChange={(e) => setColNombre(e.target.value)}
+                style={{ width: 'auto', minWidth: 210, padding: '5px 8px', fontSize: '0.84rem' }}
+              >
+                <option value="">— Detección automática —</option>
+                {preview.columnas_detectadas.map((col) => (
+                  <option key={col} value={col}>{col}</option>
+                ))}
+              </select>
+              <span className="muted" style={{ fontSize: '0.76rem' }}>
+                Columnas detectadas: {preview.columnas_detectadas.join(' · ')}
+              </span>
+            </div>
           )}
 
           <div className="table-wrap" style={{ maxHeight: 310, overflowY: 'auto', marginTop: 10 }}>

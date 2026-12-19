@@ -1833,6 +1833,7 @@ export function createApp() {
     crear_implementos: q.crear_implementos !== '0',
     crear_unidades: q.crear_unidades === '1',
     modo: q.modo === 'insertar' ? 'insertar' : 'actualizar',
+    col_nombre: q.col_nombre ? String(q.col_nombre) : '',
   });
 
   excel.get('/inventario/plantilla', can('inventario', 'leer'), wrap(async (req, res) => {
@@ -1877,12 +1878,12 @@ export function createApp() {
   }));
   excel.post('/implementos/preview', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
     assertGlobalAccess(req.user);
-    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
+    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo, col_nombre: req.query.col_nombre ? String(req.query.col_nombre) : '' }, req.user.permisos);
     res.json({ resumen: plan.resumen, columnas_detectadas: plan.columnas_detectadas, filas: plan.filas.slice(0, 250), truncado: plan.filas.length > 250 });
   }));
   excel.post('/implementos/importar', can('implementos', 'escribir'), rawUpload, wrap(async (req, res) => {
     assertGlobalAccess(req.user);
-    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo }, req.user.permisos);
+    const plan = await planImplementosImport(req.body, String(req.query.filename || ''), { modo: req.query.modo, col_nombre: req.query.col_nombre ? String(req.query.col_nombre) : '' }, req.user.permisos);
     res.status(201).json(await executeImplementosImport(plan, req.user));
   }));
   api.use('/excel', excel);

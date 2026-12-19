@@ -1032,4 +1032,22 @@ test('flujo completo', async (t) => {
   const impCompData = await impComp.json();
   assert.equal(impCompData.errores, 0);
   assert.equal(impCompData.creados, 2);
+
+  // 7) Filas vacías pre-numeradas ignoradas y selección manual de columna (col_nombre)
+  const csvCustomCol = [
+    'N°;Denominación Técnica;Cantidad;Ubicación',
+    '1;Trípode Rescate Aluminio;1;Cajonera 5',
+    '2;;;',
+    '3;;;',
+  ].join('\n');
+  const prevCustom = await fetch(`${base}/excel/inventario/preview?filename=custom.csv&unidad_id=${b1.id}&crear_implementos=1&col_nombre=${encodeURIComponent('Denominación Técnica')}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvCustomCol,
+  });
+  assert.equal(prevCustom.status, 200);
+  const prevCustomData = await prevCustom.json();
+  assert.equal(prevCustomData.resumen.total, 1);
+  assert.equal(prevCustomData.resumen.errores, 0);
+  assert.equal(prevCustomData.filas[0].implemento_label, 'Trípode Rescate Aluminio');
 });

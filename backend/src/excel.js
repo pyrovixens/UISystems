@@ -33,6 +33,7 @@ const cellVal = (v) => {
     if ('result' in v) return cellVal(v.result);
     if (Array.isArray(v.richText)) return v.richText.map((x) => x.text).join('');
     if ('text' in v) return String(v.text);
+    return '';
   }
   return v;
 };
@@ -117,6 +118,39 @@ function parseCsvLines(text) {
   return rows;
 }
 
+const HEADER_EXACT_WORDS = new Set([
+  'implemento', 'implementos', 'complemento', 'complementos', 'nombre', 'nombres',
+  'codigo', 'cod', 'sku', 'unidad', 'unidades', 'categoria', 'tipo', 'rubro',
+  'cantidad', 'cant', 'esperada', 'esperado', 'actual', 'stock', 'dotacion',
+  'estado', 'condicion', 'serie', 'serial', 'vencimiento', 'vence', 'caducidad',
+  'ubicacion', 'compartimento', 'cajonera', 'bodega', 'sector', 'descripcion',
+  'detalle', 'observacion', 'observaciones', 'vida', 'meses', 'equipo', 'equipos',
+  'articulo', 'articulos', 'item', 'items', 'producto', 'productos', 'material',
+  'materiales', 'elemento', 'elementos', 'herramienta', 'herramientas', 'insumo',
+  'insumos', 'accesorio', 'accesorios', 'vehiculo', 'carro', 'oficina',
+]);
+
+const scoreHeaderRow = (vals) => {
+  let score = 0;
+  let nonEmpty = 0;
+  const seen = new Set();
+  for (const v of vals) {
+    if (v == null || v instanceof Date || typeof v === 'number') continue;
+    const raw = String(v).trim();
+    if (!raw || /^\d+([.,]\d+)?$/.test(raw)) continue;
+    nonEmpty++;
+    const k = normKey(raw);
+    if (!k || k.length > 48 || seen.has(k)) continue;
+    seen.add(k);
+    const words = k.split('_');
+    if (words.some((w) => HEADER_EXACT_WORDS.has(w))) score++;
+  }
+  // Evita que un título de 1 sola celda gane contra una fila de encabezados real
+  return nonEmpty <= 1 ? Math.min(score, 1) : score;
+};
+
+const INDEX_ONLY_COLS = new Set(['n', 'no', 'nro', 'num', 'numero', 'correlativo', 'fila', 'id']);
+
 export async function parseSpreadsheetBuffer(buffer, filename = '') {
   if (!buffer || !buffer.length) throw Object.assign(new Error('Archivo vacío'), { status: 400 });
   const isZip = buffer[0] === 0x50 && buffer[1] === 0x4b;
@@ -134,51 +168,57 @@ export async function parseSpreadsheetBuffer(buffer, filename = '') {
       matrix = parseCsvLines(buffer.toString('utf8'));
     }
     if (!matrix.length) {
-      const ws = wb.worksheets[0];
-      if (!ws) throw Object.assign(new Error('El archivo Excel no contiene hojas'), { status: 400 });
-      ws.eachRow({ includeEmpty: false }, (r, rowNum) => {
-        const vals = [];
-        const maxCol = Math.max(r.cellCount || 0, r.actualCellCount || 0);
-        for (let c = 1; c <= maxCol; c++) vals.push(cellVal(r.getCell(c).value));
-        matrix.push({ __row: rowNum, vals });
-      });
+      const sheets = wb.worksheets.filter((s) => s.state !== 'hidden' && s.state !== 'veryHidden');
+      const candidates = sheets.length ? sheets : wb.worksheets;
+      if (!candidates.length) throw Object.assign(new Error('El archivo Excel no contiene hojas'), { status: 400 });
+
+      const readSheet = (ws) => {
+        const rows = [];
+        ws.eachRow({ includeEmpty: false }, (r, rowNum) => {
+          const vals = [];
+          const maxCol = Math.max(r.cellCount || 0, r.actualCellCount || 0);
+          for (let c = 1; c <= maxCol; c++) vals.push(cellVal(r.getCell(c).value));
+          if (vals.some((v) => v != null && String(v).trim() !== '')) rows.push({ __row: rowNum, vals });
+        });
+        return rows;
+      };
+
+      // Si el libro tiene varias hojas, elegir la hoja que mejor coincida con encabezados de inventario
+      let bestSheetRows = [];
+      let bestSheetScore = -1;
+      for (const ws of candidates) {
+        const rows = readSheet(ws);
+        if (!rows.length) continue;
+        let maxSc = 0;
+        for (let i = 0; i < Math.min(rows.length, 15); i++) {
+          const sc = scoreHeaderRow(rows[i].vals);
+          if (sc > maxSc) maxSc = sc;
+        }
+        if (maxSc > bestSheetScore || (!bestSheetRows.length && rows.length)) {
+          bestSheetScore = maxSc;
+          bestSheetRows = rows;
+        }
+      }
+      matrix = bestSheetRows;
     }
   }
 
   if (!matrix.length) throw Object.assign(new Error('El archivo no contiene filas'), { status: 400 });
 
   // Normalizar a { __row, vals } y detectar automáticamente la fila real de encabezados
-  // (omite posibles filas de título/logo/fecha en las primeras líneas del Excel)
   const normalized = matrix
     .map((m, idx) => (Array.isArray(m) ? { __row: idx + 1, vals: m } : m))
     .filter((r) => r.vals.some((v) => v != null && String(v).trim() !== ''));
   if (!normalized.length) throw Object.assign(new Error('No se encontró fila de encabezados'), { status: 400 });
-
-  const HEADER_TOKENS = [
-    'implemento', 'complemento', 'nombre', 'codigo', 'cod', 'sku', 'unidad',
-    'categoria', 'tipo', 'rubro', 'cantidad', 'cant', 'esperad', 'actual', 'stock',
-    'estado', 'condicion', 'serie', 'vencimiento', 'vence', 'ubicacion', 'cajonera',
-    'descripcion', 'detalle', 'vida_util', 'equipo', 'articulo', 'item', 'producto',
-    'material', 'elemento', 'herramienta', 'insumo', 'accesorio',
-  ];
-  const scoreHeaderRow = (vals) => {
-    let score = 0;
-    const seen = new Set();
-    for (const v of vals) {
-      const k = normKey(v);
-      if (!k || k.length > 48 || seen.has(k)) continue;
-      seen.add(k);
-      if (HEADER_TOKENS.some((t) => k === t || k.includes(t))) score++;
-    }
-    return score;
-  };
 
   let headerIdx = 0;
   let bestScore = scoreHeaderRow(normalized[0].vals);
   const scanLimit = Math.min(normalized.length, 15);
   for (let i = 1; i < scanLimit; i++) {
     const sc = scoreHeaderRow(normalized[i].vals);
-    if (sc > bestScore) {
+    // Si fila 0 ya tiene encabezados válidos (>=2), solo reemplazar por una fila claramente superior
+    const threshold = bestScore >= 2 ? bestScore + 2 : bestScore + 1;
+    if (sc >= threshold) {
       bestScore = sc;
       headerIdx = i;
     }
@@ -192,12 +232,17 @@ export async function parseSpreadsheetBuffer(buffer, filename = '') {
     const { __row, vals } = normalized[i];
     if (!vals.some((v) => v != null && String(v).trim() !== '')) continue;
     const obj = { __row };
+    let hasNonIndexData = false;
     headers.forEach((h, colIdx) => {
       if (!h) return;
       const val = vals[colIdx] ?? '';
+      const trimmed = String(val).trim();
+      if (trimmed !== '' && !INDEX_ONLY_COLS.has(h)) hasNonIndexData = true;
       // Si hay encabezados duplicados, conserva el primero que tenga dato
       if (!(h in obj) || String(obj[h] ?? '').trim() === '') obj[h] = val;
     });
+    // Omite filas vacías pre-numeradas (solo tienen N°/correlativo y resto en blanco)
+    if (!hasNonIndexData) continue;
     out.push(obj);
   }
   out.__headers = headersRaw.filter(Boolean);
@@ -229,7 +274,12 @@ const NOMBRE_IMPLEMENTO_ALIASES = [
 
 const EXCLUDE_NAME_KEY = /(unidad|cuartel|responsable|persona|usuario|codigo|^cod_|_cod$|cantidad|^cant_|esperad|actual|estado|serie|venc|ubicacion|cajonera|categoria|vida_util)/;
 
-function pickNombreImplemento(row, { allowDescripcionFallback = true } = {}) {
+function pickNombreImplemento(row, { allowDescripcionFallback = true, colNombre = '' } = {}) {
+  if (colNombre) {
+    const ck = normKey(colNombre);
+    if (ck && row[ck] != null && String(row[ck]).trim() !== '') return String(row[ck]).trim();
+    return '';
+  }
   const direct = pickAlias(row, NOMBRE_IMPLEMENTO_ALIASES);
   if (direct !== '') return String(direct).trim();
 
@@ -412,7 +462,7 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
     const uCod = cleanCodigo(pickAlias(r, ['unidad_codigo', 'cod_unidad', 'codigo_unidad']));
     const uNom = String(pickAlias(r, ['unidad_nombre', 'unidad', 'nombre_unidad', 'vehiculo', 'carro', 'oficina'])).trim();
     const iCod = cleanCodigo(pickAlias(r, CODIGO_IMPLEMENTO_ALIASES));
-    const iNom = pickNombreImplemento(r, { allowDescripcionFallback: true });
+    const iNom = pickNombreImplemento(r, { allowDescripcionFallback: true, colNombre: opts.col_nombre || '' });
     const catRaw = pickAlias(r, ['categoria', 'tipo', 'rubro']);
     const espRaw = pickAlias(r, ['cantidad_esperada', 'esperada', 'esperado', 'cant_esperada', 'dotacion', 'objetivo']);
     const actRaw = pickAlias(r, ['cantidad_actual', 'actual', 'cantidad', 'cant_actual', 'stock', 'existencia', 'cant']);
@@ -737,9 +787,9 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
   for (const r of rawRows) {
     const errores = [];
     const codigo = cleanCodigo(pickAlias(r, CODIGO_IMPLEMENTO_ALIASES));
-    const nombreDirecto = pickNombreImplemento(r, { allowDescripcionFallback: false });
+    const nombreDirecto = pickNombreImplemento(r, { allowDescripcionFallback: false, colNombre: opts.col_nombre || '' });
     const descripcionRaw = String(pickAlias(r, ['descripcion', 'detalle', 'observacion'])).trim() || null;
-    const nombre = nombreDirecto || descripcionRaw || '';
+    const nombre = nombreDirecto || (opts.col_nombre ? '' : (descripcionRaw || ''));
     const categoria = parseCategoria(pickAlias(r, ['categoria', 'tipo', 'rubro']), 'herramienta');
     const vida = parseIntOpt(pickAlias(r, ['vida_util_meses', 'vida_util', 'meses']));
     const descripcion = nombreDirecto ? descripcionRaw : null;
