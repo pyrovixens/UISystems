@@ -482,6 +482,13 @@ CREATE TABLE IF NOT EXISTS epp_entrega_items (
   fecha_vencimiento TEXT,
   estado_item TEXT DEFAULT 'nuevo'
 );
+CREATE TABLE IF NOT EXISTS empresa_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  nombre TEXT NOT NULL DEFAULT 'IUP Sistema',
+  subtitulo TEXT DEFAULT 'Sistema de Gestión de Posturas',
+  logo_data TEXT,
+  actualizado TEXT
+);
 `;
 
 let initPromise = null;
@@ -511,6 +518,7 @@ async function runInitDb() {
       await db.get('SELECT id FROM epp_cuadratura_detalle LIMIT 1');
       await db.get('SELECT id, observacion_revision, comentario_personal FROM epp_entregas LIMIT 1');
       await db.get('SELECT id FROM epp_entrega_items LIMIT 1');
+      await db.get('SELECT id FROM empresa_config LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -578,6 +586,11 @@ async function runInitDb() {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
     }
   }
+
+  // Semilla idempotente de configuración de empresa (singleton id=1)
+  await db.run(
+    "INSERT INTO empresa_config (id, nombre, subtitulo) VALUES (1, 'IUP Sistema', 'Sistema de Gestión de Posturas') ON CONFLICT(id) DO NOTHING",
+  );
 
   // Semilla idempotente de líneas y sublíneas del catálogo de prendas
   const prendaTiposCount = Number((await db.get('SELECT COUNT(*) AS n FROM prenda_tipos'))?.n || 0);

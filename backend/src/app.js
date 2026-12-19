@@ -9,7 +9,7 @@ import { login, logoutSession, revokeUserSessions, authRequired, can, parseRamas
 import { RESOURCES } from './resources.js';
 import { crearFalla, recalcularEstadoUnidad, sugerirMedida } from './fallas.js';
 import { escalarRevision, REV_SQL, hydrateRevision } from './revisiones.js';
-import { pdfResponse, kv, table, firmas } from './pdf.js';
+import { pdfResponse, pdfBrandMiddleware, kv, table, firmas } from './pdf.js';
 import {
   buildInventarioExcel, planInventarioImport, executeInventarioImport,
   buildImplementosExcel, planImplementosImport, executeImplementosImport,
@@ -267,6 +267,17 @@ export function createApp() {
     next();
   };
 
+  const getEmpresaConfig = async () => {
+    const row = await db.get('SELECT nombre, subtitulo, logo_data, actualizado FROM empresa_config WHERE id = 1');
+    return row || { nombre: 'IUP Sistema', subtitulo: 'Sistema de Gestión de Posturas', logo_data: null, actualizado: null };
+  };
+
+  // ---------- Configuración pública de marca / logo de empresa (para pantalla de inicio) ----------
+  app.get('/api/config/empresa', wrap(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await getEmpresaConfig());
+  }));
+
   // ---------- Auth ----------
   app.get('/api/auth/policy', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -295,6 +306,58 @@ export function createApp() {
     res.setHeader('Cache-Control', 'no-store');
     res.json({ ...req.user, policy: SECURITY_POLICY });
   });
+
+  // ---------- Configuración de empresa y logo (solo Administrador, Supervisor y ADC) ----------
+  api.put('/config/empresa', wrap(async (req, res) => {
+    assertEppAdminAccess(req.user);
+    const cur = await getEmpresaConfig();
+    const nombre = req.body.nombre !== undefined ? String(req.body.nombre || '').trim() : cur.nombre;
+    if (!nombre || nombre.length > 120) throw fail(400, 'Ingrese un nombre de empresa válido (máx. 120 caracteres)');
+    const subtitulo = req.body.subtitulo !== undefined
+      ? (String(req.body.subtitulo || '').trim().slice(0, 160) || null)
+      : cur.subtitulo;
+
+    let logoData = cur.logo_data;
+    if ('logo_data' in req.body) {
+      if (req.body.logo_data == null || req.body.logo_data === '') {
+        logoData = null;
+      } else {
+        const raw = String(req.body.logo_data).trim();
+        if (!/^data:image\/(png|jpeg|jpg);base64,[A-Za-z0-9+/=]+$/.test(raw)) {
+          throw fail(400, 'Formato de logo no válido. Use una imagen PNG o JPG.');
+        }
+        if (raw.length > 750000) {
+          throw fail(400, 'El logo es demasiado grande. Intente con una imagen más liviana (máx. 500 KB).');
+        }
+        logoData = raw;
+      }
+    }
+
+    const ts = nowLocal();
+    await db.run(
+      `INSERT INTO empresa_config (id, nombre, subtitulo, logo_data, actualizado) VALUES (1, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET nombre = excluded.nombre, subtitulo = excluded.subtitulo, logo_data = excluded.logo_data, actualizado = excluded.actualizado`,
+      nombre, subtitulo, logoData, ts,
+    );
+    await audit(req.user, 'modificar', 'empresa', 1, { nombre, subtitulo, tiene_logo: Boolean(logoData) });
+    res.json({ nombre, subtitulo, logo_data: logoData, actualizado: ts });
+  }));
+
+  api.get('/config/empresa/pdf-prueba', pdfBrandMiddleware(getEmpresaConfig), wrap(async (req, res) => {
+    assertEppAdminAccess(req.user);
+    const emp = await getEmpresaConfig();
+    pdfResponse(res, 'vista-previa-encabezado.pdf', 'Vista Previa de Encabezado Institucional', (doc) => {
+      kv(doc, [
+        ['Empresa / Institución', emp.nombre],
+        ['Subtítulo', emp.subtitulo || '-'],
+        ['Logo configurado', emp.logo_data ? 'Sí (incrustado en encabezado)' : 'No (usando encabezado solo texto)'],
+        ['Actualizado', emp.actualizado || '-'],
+      ]);
+      doc.font('Helvetica').fontSize(9.5).fillColor('#333')
+        .text('Este documento demuestra cómo aparecerá el logotipo y el nombre de su empresa en todos los reportes PDF, actas de cuadratura, reportes de fallas y fichas de entrega firmadas emitidas por el sistema.');
+      firmas(doc, ['Emitido por', 'V°B° Administración']);
+    });
+  }));
   api.post('/auth/logout', wrap(async (req, res) => {
     const motivo = req.body?.motivo === 'inactividad' ? 'logout_inactividad' : 'logout';
     await logoutSession(req.sessionJti, req.user, motivo);
@@ -1783,10 +1846,11 @@ export function createApp() {
   // ---------- PDF ----------
   const pdf = express.Router();
   pdf.use(can('reportes', 'leer'));
+  pdf.use(pdfBrandMiddleware(getEmpresaConfig));
   api.use('/pdf', pdf);
 
   // ---------- Inventario EPP (solo Administrador, Supervisor y ADC) ----------
-  mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess });
+  mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess, pdfBrandMw: pdfBrandMiddleware(getEmpresaConfig) });
 
   const unidadOr404 = async (id) => {
     const u = await db.get('SELECT u.*, c.nombre AS cuartel FROM unidades u LEFT JOIN cuarteles c ON c.id = u.cuartel_id WHERE u.id = ?', id);

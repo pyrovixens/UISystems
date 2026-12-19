@@ -5,11 +5,13 @@ import { Badge, Modal, SearchInput, useOptions, FormModal, useUi, formatLabel } 
 import { Icon } from '../components/icons.jsx';
 import { SEVERIDADES, NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { PersonalizarPanel } from '../theme.jsx';
+import { useBrand, BrandLogo } from '../brand.jsx';
 import { useAuth } from '../auth.jsx';
 
 // ===================== Dashboard =====================
 export function Dashboard() {
   const { can } = useAuth();
+  const { brand } = useBrand();
   const [d, setD] = useState(null);
   const [verChequeo, setVerChequeo] = useState(null);
   useEffect(() => { api('/dashboard').then(setD); }, []);
@@ -54,7 +56,17 @@ export function Dashboard() {
 
   return (
     <>
-      <h1>Panel de Control</h1>
+      <div className="page-head" style={{ marginBottom: 12 }}>
+        <div className="dash-brand-head">
+          {brand?.logo_data && <BrandLogo size={34} maxWidth={140} />}
+          <div>
+            <h1 style={{ margin: 0 }}>Panel de Control</h1>
+            {brand?.nombre && brand.nombre.toLowerCase() !== 'iup sistema' && (
+              <div className="muted" style={{ fontSize: '0.8rem' }}>{brand.nombre}</div>
+            )}
+          </div>
+        </div>
+      </div>
       <div className="grid stats-compact" style={{ marginBottom: 14 }}>
         {stats.map(([l, n, c, to]) => (to
           ? <Link to={to} className="stat link" key={l}><div className="n" style={{ color: c || undefined }}>{n}</div><div className="l" title={l}>{l}</div></Link>

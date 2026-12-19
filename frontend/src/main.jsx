@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route, NavLink, Navigate, useNavigate, useLocati
 import './styles.css';
 import { AuthProvider, useAuth } from './auth.jsx';
 import { ThemeProvider, useTheme, PersonalizarModal } from './theme.jsx';
+import { BrandProvider, useBrand, BrandLogo, BrandNameText } from './brand.jsx';
 import { UiProvider, Badge, Modal } from './components/ui.jsx';
 import { Icon } from './components/icons.jsx';
 import { api, notifyRevisionesChanged } from './api.js';
@@ -12,6 +13,7 @@ import { Personal, Vestimenta, PersonalFicha } from './pages/prendas.jsx';
 import { Inventario, Implementos } from './pages/inventario.jsx';
 import { InventarioEpp } from './pages/epp.jsx';
 import { MisEntregasEpp } from './pages/entregasEpp.jsx';
+import { EmpresaConfig } from './pages/empresa.jsx';
 import { Dashboard, Chequeos, Fallas, Roles, Usuarios, Auditoria, Perfil } from './pages/main.jsx';
 import { UnidadFicha } from './pages/ficha.jsx';
 import { Revisiones } from './pages/revisiones.jsx';
@@ -36,23 +38,11 @@ const MENU = [
     ['/personal', 'Personal', 'personal', Personal], ['/vestimenta', 'Vestimenta', 'vestimenta', Vestimenta],
   ]],
   ['administracion', 'Administración', [
+    ['/empresa', 'Empresa y Logo', null, EmpresaConfig],
     ['/usuarios', 'Usuarios', 'usuarios', Usuarios], ['/roles', 'Roles y Permisos', 'roles', Roles],
     ['/reglas', 'Reglas de Medidas', 'reglas', Reglas], ['/auditoria', 'Auditoría', 'auditoria', Auditoria],
   ]],
 ];
-
-function MiningIcon({ size = 26 }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
-      <rect width="64" height="64" rx="14" fill="#1f2937" stroke="#f59e0b" strokeWidth="2.5" />
-      <path d="M19 47L43 23" stroke="#f59e0b" strokeWidth="5" strokeLinecap="round" />
-      <path d="M45 47L21 23" stroke="#d97706" strokeWidth="5" strokeLinecap="round" />
-      <path d="M34 14C41 16 47 22 49 29L43.5 31C41.5 25.5 37.5 21.5 32 19.5L34 14Z" fill="#f3f4f6" />
-      <path d="M30 14C23 16 17 22 15 29L20.5 31C22.5 25.5 26.5 21.5 32 19.5L30 14Z" fill="#e5e7eb" />
-      <circle cx="32" cy="34" r="3.2" fill="#f87171" />
-    </svg>
-  );
-}
 
 const RAZON_LOGIN = {
   inactividad: { cls: 'warn', msg: 'Tu sesión se cerró por inactividad. Vuelve a iniciar sesión.' },
@@ -63,6 +53,7 @@ const RAZON_LOGIN = {
 
 function Login() {
   const { login, user } = useAuth();
+  const { brand } = useBrand();
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
   const stageRef = useRef(null);
@@ -122,11 +113,11 @@ function Login() {
           autoComplete="on"
         >
           <div className="login-brand-header">
-            <div className="login-emblem">
-              <MiningIcon size={40} />
+            <div className={`login-emblem${brand?.logo_data ? ' has-custom-logo' : ''}`}>
+              <BrandLogo size={brand?.logo_data ? 52 : 40} maxWidth={200} />
             </div>
-            <h1 className="login-title">IUP <span>Sistema</span></h1>
-            <p className="login-subtitle">Sistema de Gestión de Posturas</p>
+            <h1 className="login-title"><BrandNameText name={brand?.nombre} /></h1>
+            {brand?.subtitulo && <p className="login-subtitle">{brand.subtitulo}</p>}
           </div>
 
           {razon && !err && (
@@ -208,6 +199,7 @@ function Login() {
 function Layout() {
   const { user, logout, can, idleWarning, idleTotalWarn, keepingAlive, keepAlive, clavePorDefecto, setClavePorDefecto } = useAuth();
   const { resolved, toggleMode } = useTheme();
+  const { brand } = useBrand();
   const loc = useLocation();
   const isSup = can('revisiones', 'modificar');
   const [fallas, setFallas] = useState(0);
@@ -339,7 +331,7 @@ function Layout() {
 
   const visible = (mod, to) => {
     if (to === '/implementos' && user?.cuartel_restringido) return false;
-    if (to === '/inventario-epp' && !user?.acceso_global) return false;
+    if ((to === '/inventario-epp' || to === '/empresa') && !user?.acceso_global) return false;
     return !mod || can(mod, 'leer');
   };
   const hasRama = (ramaId) => !Array.isArray(user?.ramas) || user.ramas.includes(ramaId);
@@ -356,7 +348,7 @@ function Layout() {
       <div className={`sidebar-backdrop${menuOpen ? ' open' : ''}`} onClick={() => setMenuOpen(false)} />
       <aside className={`sidebar${menuOpen ? ' open' : ''}`}>
         <div className="brand">
-          <span className="brand-logo"><MiningIcon size={28} /><span>IUP <span>Sistema</span></span></span>
+          <span className="brand-logo"><BrandLogo size={28} maxWidth={96} /><span><BrandNameText name={brand?.nombre} /></span></span>
           <button className="close-btn" onClick={() => setMenuOpen(false)} aria-label="Cerrar menú">×</button>
         </div>
         {visibleGroups.map(([ramaId, group, its]) => (
@@ -378,7 +370,7 @@ function Layout() {
             <button className="menu-btn" onClick={toggleSidebar} title={collapsed ? 'Mostrar menú lateral' : 'Esconder menú lateral'} aria-label="Mostrar u ocultar menú lateral">
               <Icon name="menu" size={18} />
             </button>
-            <span className="topbar-brand"><MiningIcon size={24} /><span>IUP <span>Sistema</span></span></span>
+            <span className="topbar-brand"><BrandLogo size={24} maxWidth={86} /><span><BrandNameText name={brand?.nombre} /></span></span>
           </div>
           <div className="topbar-right">
             <button type="button" className="btn sm icon-btn" onClick={toggleMode} title={resolved === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} aria-label="Cambiar modo claro u oscuro">
@@ -503,11 +495,13 @@ ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <BrowserRouter>
       <ThemeProvider>
-        <AuthProvider>
-          <UiProvider>
-            <Root />
-          </UiProvider>
-        </AuthProvider>
+        <BrandProvider>
+          <AuthProvider>
+            <UiProvider>
+              <Root />
+            </UiProvider>
+          </AuthProvider>
+        </BrandProvider>
       </ThemeProvider>
     </BrowserRouter>
   </React.StrictMode>,

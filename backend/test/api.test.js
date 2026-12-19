@@ -860,4 +860,42 @@ test('flujo completo', async (t) => {
     method: 'PUT', token: st,
     body: { accion: 'en_revision_firma', observacion_revision: 'Ya validada' },
   })).status, 400);
+
+  // ---------- Configuración de Empresa y Logo Institucional (inicio + PDFs) ----------
+  // Lectura pública disponible antes de iniciar sesión (para Login)
+  const empInit = await call('/config/empresa');
+  assert.equal(empInit.status, 200);
+  assert.equal(empInit.data.nombre, 'IUP Sistema');
+
+  // Usuario normal NO puede cambiar el logo/empresa (403)
+  assert.equal((await call('/config/empresa', {
+    method: 'PUT', token: loginA.token,
+    body: { nombre: 'Hack Corp' },
+  })).status, 403);
+
+  // Formato inválido de logo es rechazado (400)
+  assert.equal((await call('/config/empresa', {
+    method: 'PUT', token: freshToken,
+    body: { nombre: 'Minera Demo', logo_data: 'not-an-image' },
+  })).status, 400);
+
+  // Admin / Supervisor / ADC actualiza nombre, subtítulo y logo PNG -> se refleja en público y en PDFs
+  const empUpd = await call('/config/empresa', {
+    method: 'PUT', token: freshToken,
+    body: { nombre: 'Brigada Demo S.A.', subtitulo: 'Control Operativo y EPP', logo_data: fakePng },
+  });
+  assert.equal(empUpd.status, 200);
+  assert.equal(empUpd.data.nombre, 'Brigada Demo S.A.');
+  assert.equal(empUpd.data.logo_data, fakePng);
+
+  const empPub = (await call('/config/empresa')).data;
+  assert.equal(empPub.nombre, 'Brigada Demo S.A.');
+  assert.equal(empPub.logo_data, fakePng);
+
+  // PDFs generados con el logo incrustado funcionan sin errores
+  for (const p of ['/config/empresa/pdf-prueba', '/pdf/unidades', `/entregas-epp/${fichaEntA.id}/pdf`]) {
+    const rPdf = await call(p, { token: st });
+    assert.equal(rPdf.status, 200, p);
+    assert.equal(Buffer.from(rPdf.data).subarray(0, 4).toString(), '%PDF', p);
+  }
 });

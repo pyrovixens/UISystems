@@ -353,7 +353,7 @@ async function queryEppInventory({ tipo = '', estadoStock = '', q = '' } = {}) {
   return { resumen, items };
 }
 
-export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess }) {
+export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess, pdfBrandMw }) {
   const guard = (accion) => [
     (req, res, next) => {
       try { assertEppAdminAccess(req.user); next(); }
@@ -1285,6 +1285,7 @@ export function mountEppRoutes(api, pdf, { wrap, fail, can, assertEppAdminAccess
     });
   });
 
-  api.get('/entregas-epp/:id/pdf', handleEntregaPdf);
+  if (pdfBrandMw) api.get('/entregas-epp/:id/pdf', pdfBrandMw, handleEntregaPdf);
+  else api.get('/entregas-epp/:id/pdf', handleEntregaPdf);
   pdf.get('/entrega-epp/:id', handleEntregaPdf);
 }

@@ -1,22 +1,69 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import PDFDocument from 'pdfkit';
 
 const INSTITUCION = process.env.INSTITUCION || 'IUP Sistema';
+const pdfBrandStorage = new AsyncLocalStorage();
 
-/** Crea un PDF con encabezado institucional (vertical u horizontal) y lo envía como respuesta. */
+/** Ejecuta el handler Express asociando la marca/logo de empresa actual a `pdfResponse`. */
+export function pdfBrandMiddleware(getBrand) {
+  return async (req, res, next) => {
+    try {
+      const brand = await getBrand();
+      pdfBrandStorage.run(brand || null, () => next());
+    } catch {
+      next();
+    }
+  };
+}
+
+function parseLogoBuffer(logoData) {
+  if (!logoData || typeof logoData !== 'string') return null;
+  const match = logoData.match(/^data:image\/(png|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  try {
+    const buf = Buffer.from(match[2], 'base64');
+    return buf.length > 32 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Crea un PDF con encabezado institucional (vertical u horizontal), logo de empresa y paginación. */
 export function pdfResponse(res, filename, titulo, build, { landscape = false } = {}) {
+  const brand = pdfBrandStorage.getStore();
+  const instNombre = (brand?.nombre || '').trim() || INSTITUCION;
+  const logoBuf = parseLogoBuffer(brand?.logo_data);
+
   const doc = new PDFDocument({ size: 'A4', layout: landscape ? 'landscape' : 'portrait', margin: 40, bufferPages: true });
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
   doc.pipe(res);
 
   const usableW = doc.page.width - 80;
-  doc.fontSize(9).fillColor('#666').text(INSTITUCION, 40, 32, { align: 'left', width: usableW / 2 });
-  doc.text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, 32, { align: 'right', width: usableW / 2 });
-  doc.x = 40;
-  doc.y = 50;
-  doc.fontSize(15).fillColor('#b91c1c').text(titulo, 40, doc.y, { align: 'center', width: usableW });
+  let hasLogo = false;
+  if (logoBuf) {
+    try {
+      doc.image(logoBuf, 40, 20, { fit: [84, 30], align: 'left', valign: 'center' });
+      hasLogo = true;
+    } catch {
+      hasLogo = false;
+    }
+  }
+
+  if (hasLogo) {
+    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#374151').text(instNombre, 130, 30, { align: 'left', width: usableW / 2 - 40 });
+    doc.font('Helvetica').fontSize(8.5).fillColor('#666').text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, 31, { align: 'right', width: usableW / 2 });
+    doc.x = 40;
+    doc.y = 58;
+  } else {
+    doc.font('Helvetica').fontSize(9).fillColor('#666').text(instNombre, 40, 32, { align: 'left', width: usableW / 2 });
+    doc.text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, 32, { align: 'right', width: usableW / 2 });
+    doc.x = 40;
+    doc.y = 50;
+  }
+  doc.font('Helvetica-Bold').fontSize(15).fillColor('#b91c1c').text(titulo, 40, doc.y, { align: 'center', width: usableW });
   doc.moveTo(40, doc.y + 4).lineTo(40 + usableW, doc.y + 4).strokeColor('#b91c1c').stroke();
-  doc.moveDown(0.9).fillColor('#000').fontSize(9.5);
+  doc.moveDown(0.9).fillColor('#000').font('Helvetica').fontSize(9.5);
 
   build(doc);
 

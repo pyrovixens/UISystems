@@ -99,6 +99,7 @@ const LABELS_ES = {
   revisiones: 'Revisiones',
   reglas: 'Reglas',
   reportes: 'Reportes',
+  empresa: 'Empresa',
   auditoria: 'Auditoría',
 };
 

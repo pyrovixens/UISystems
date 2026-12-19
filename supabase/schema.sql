@@ -341,6 +341,14 @@ CREATE TABLE IF NOT EXISTS epp_entrega_items (
   estado_item TEXT DEFAULT 'nuevo'
 );
 
+CREATE TABLE IF NOT EXISTS empresa_config (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  nombre TEXT NOT NULL DEFAULT 'IUP Sistema',
+  subtitulo TEXT DEFAULT 'Sistema de Gestión de Posturas',
+  logo_data TEXT,
+  actualizado TEXT
+);
+
 -- Índices recomendados para rendimiento operativo y claves foráneas
 CREATE INDEX IF NOT EXISTS idx_personal_cuartel ON personal(cuartel_id);
 CREATE INDEX IF NOT EXISTS idx_usuarios_rol ON usuarios(rol_id);
@@ -422,3 +430,4 @@ ALTER TABLE epp_cuadraturas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_cuadratura_detalle ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_entregas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE epp_entrega_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE empresa_config ENABLE ROW LEVEL SECURITY;
