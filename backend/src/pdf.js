@@ -40,10 +40,13 @@ export function pdfResponse(res, filename, titulo, build, { landscape = false } 
   doc.pipe(res);
 
   const usableW = doc.page.width - 80;
+  const escalaPdf = Math.min(220, Math.max(50, Number(brand?.logo_escala_pdf) || 100)) / 100;
+  const logoMaxW = Math.round(92 * escalaPdf);
+  const logoMaxH = Math.round(30 * escalaPdf);
   let hasLogo = false;
   if (logoBuf) {
     try {
-      doc.image(logoBuf, 40, 20, { fit: [84, 30], align: 'left', valign: 'center' });
+      doc.image(logoBuf, 40, 18, { fit: [logoMaxW, logoMaxH], align: 'left', valign: 'center' });
       hasLogo = true;
     } catch {
       hasLogo = false;
@@ -51,10 +54,15 @@ export function pdfResponse(res, filename, titulo, build, { landscape = false } 
   }
 
   if (hasLogo) {
-    doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#374151').text(instNombre, 130, 30, { align: 'left', width: usableW / 2 - 40 });
-    doc.font('Helvetica').fontSize(8.5).fillColor('#666').text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, 31, { align: 'right', width: usableW / 2 });
+    const midY = 18 + Math.max(8, Math.round(logoMaxH / 2 - 5));
+    const nameX = 40 + logoMaxW + 10;
+    const nameMaxW = Math.max(80, usableW * 0.62 - logoMaxW - 10);
+    if (nameMaxW >= 95) {
+      doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#374151').text(instNombre, nameX, midY, { align: 'left', width: nameMaxW });
+    }
+    doc.font('Helvetica').fontSize(8.5).fillColor('#666').text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, midY, { align: 'right', width: usableW / 2 });
     doc.x = 40;
-    doc.y = 58;
+    doc.y = Math.max(58, 18 + logoMaxH + 10);
   } else {
     doc.font('Helvetica').fontSize(9).fillColor('#666').text(instNombre, 40, 32, { align: 'left', width: usableW / 2 });
     doc.text(`Emitido: ${new Date().toLocaleString('es-CL')}`, 40 + usableW / 2, 32, { align: 'right', width: usableW / 2 });

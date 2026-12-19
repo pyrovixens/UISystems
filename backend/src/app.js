@@ -268,8 +268,14 @@ export function createApp() {
   };
 
   const getEmpresaConfig = async () => {
-    const row = await db.get('SELECT nombre, subtitulo, logo_data, actualizado FROM empresa_config WHERE id = 1');
-    return row || { nombre: 'IUP Sistema', subtitulo: 'Sistema de Gestión de Posturas', logo_data: null, actualizado: null };
+    const row = await db.get('SELECT nombre, subtitulo, logo_data, logo_escala_web, logo_escala_pdf, actualizado FROM empresa_config WHERE id = 1');
+    return row
+      ? {
+        ...row,
+        logo_escala_web: Number(row.logo_escala_web) || 100,
+        logo_escala_pdf: Number(row.logo_escala_pdf) || 100,
+      }
+      : { nombre: 'IUP Sistema', subtitulo: 'Sistema de Gestión de Posturas', logo_data: null, logo_escala_web: 100, logo_escala_pdf: 100, actualizado: null };
   };
 
   // ---------- Configuración pública de marca / logo de empresa (para pantalla de inicio) ----------
@@ -333,14 +339,23 @@ export function createApp() {
       }
     }
 
+    const clampScale = (val, fallback) => {
+      if (val === undefined || val === null || val === '') return fallback;
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n < 50 || n > 220) throw fail(400, 'La escala del logo debe estar entre 50% y 220%');
+      return n;
+    };
+    const logoEscalaWeb = clampScale(req.body.logo_escala_web, cur.logo_escala_web || 100);
+    const logoEscalaPdf = clampScale(req.body.logo_escala_pdf, cur.logo_escala_pdf || 100);
+
     const ts = nowLocal();
     await db.run(
-      `INSERT INTO empresa_config (id, nombre, subtitulo, logo_data, actualizado) VALUES (1, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET nombre = excluded.nombre, subtitulo = excluded.subtitulo, logo_data = excluded.logo_data, actualizado = excluded.actualizado`,
-      nombre, subtitulo, logoData, ts,
+      `INSERT INTO empresa_config (id, nombre, subtitulo, logo_data, logo_escala_web, logo_escala_pdf, actualizado) VALUES (1, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET nombre = excluded.nombre, subtitulo = excluded.subtitulo, logo_data = excluded.logo_data, logo_escala_web = excluded.logo_escala_web, logo_escala_pdf = excluded.logo_escala_pdf, actualizado = excluded.actualizado`,
+      nombre, subtitulo, logoData, logoEscalaWeb, logoEscalaPdf, ts,
     );
-    await audit(req.user, 'modificar', 'empresa', 1, { nombre, subtitulo, tiene_logo: Boolean(logoData) });
-    res.json({ nombre, subtitulo, logo_data: logoData, actualizado: ts });
+    await audit(req.user, 'modificar', 'empresa', 1, { nombre, subtitulo, tiene_logo: Boolean(logoData), logo_escala_web: logoEscalaWeb, logo_escala_pdf: logoEscalaPdf });
+    res.json({ nombre, subtitulo, logo_data: logoData, logo_escala_web: logoEscalaWeb, logo_escala_pdf: logoEscalaPdf, actualizado: ts });
   }));
 
   api.get('/config/empresa/pdf-prueba', pdfBrandMiddleware(getEmpresaConfig), wrap(async (req, res) => {

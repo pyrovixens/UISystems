@@ -879,18 +879,28 @@ test('flujo completo', async (t) => {
     body: { nombre: 'Minera Demo', logo_data: 'not-an-image' },
   })).status, 400);
 
-  // Admin / Supervisor / ADC actualiza nombre, subtítulo y logo PNG -> se refleja en público y en PDFs
+  // Escala fuera de rango es rechazada (400)
+  assert.equal((await call('/config/empresa', {
+    method: 'PUT', token: freshToken,
+    body: { nombre: 'Minera Demo', logo_escala_web: 500 },
+  })).status, 400);
+
+  // Admin / Supervisor / ADC actualiza nombre, subtítulo, logo PNG y escalas -> se refleja en público y en PDFs
   const empUpd = await call('/config/empresa', {
     method: 'PUT', token: freshToken,
-    body: { nombre: 'Brigada Demo S.A.', subtitulo: 'Control Operativo y EPP', logo_data: fakePng },
+    body: { nombre: 'Brigada Demo S.A.', subtitulo: 'Control Operativo y EPP', logo_data: fakePng, logo_escala_web: 140, logo_escala_pdf: 130 },
   });
   assert.equal(empUpd.status, 200);
   assert.equal(empUpd.data.nombre, 'Brigada Demo S.A.');
   assert.equal(empUpd.data.logo_data, fakePng);
+  assert.equal(empUpd.data.logo_escala_web, 140);
+  assert.equal(empUpd.data.logo_escala_pdf, 130);
 
   const empPub = (await call('/config/empresa')).data;
   assert.equal(empPub.nombre, 'Brigada Demo S.A.');
   assert.equal(empPub.logo_data, fakePng);
+  assert.equal(empPub.logo_escala_web, 140);
+  assert.equal(empPub.logo_escala_pdf, 130);
 
   // PDFs generados con el logo incrustado funcionan sin errores
   for (const p of ['/config/empresa/pdf-prueba', '/pdf/unidades', `/entregas-epp/${fichaEntA.id}/pdf`]) {

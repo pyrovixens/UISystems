@@ -348,7 +348,7 @@ function Layout() {
       <div className={`sidebar-backdrop${menuOpen ? ' open' : ''}`} onClick={() => setMenuOpen(false)} />
       <aside className={`sidebar${menuOpen ? ' open' : ''}`}>
         <div className="brand">
-          <span className="brand-logo"><BrandLogo size={28} maxWidth={96} /><span><BrandNameText name={brand?.nombre} /></span></span>
+          <span className="brand-logo"><BrandLogo size={26} maxWidth={92} maxScale={1.45} /><span><BrandNameText name={brand?.nombre} /></span></span>
           <button className="close-btn" onClick={() => setMenuOpen(false)} aria-label="Cerrar menú">×</button>
         </div>
         {visibleGroups.map(([ramaId, group, its]) => (
@@ -370,7 +370,7 @@ function Layout() {
             <button className="menu-btn" onClick={toggleSidebar} title={collapsed ? 'Mostrar menú lateral' : 'Esconder menú lateral'} aria-label="Mostrar u ocultar menú lateral">
               <Icon name="menu" size={18} />
             </button>
-            <span className="topbar-brand"><BrandLogo size={24} maxWidth={86} /><span><BrandNameText name={brand?.nombre} /></span></span>
+            <span className="topbar-brand"><BrandLogo size={24} maxWidth={86} maxScale={1.35} /><span><BrandNameText name={brand?.nombre} /></span></span>
           </div>
           <div className="topbar-right">
             <button type="button" className="btn sm icon-btn" onClick={toggleMode} title={resolved === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} aria-label="Cambiar modo claro u oscuro">

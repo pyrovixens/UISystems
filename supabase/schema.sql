@@ -346,6 +346,8 @@ CREATE TABLE IF NOT EXISTS empresa_config (
   nombre TEXT NOT NULL DEFAULT 'IUP Sistema',
   subtitulo TEXT DEFAULT 'Sistema de Gestión de Posturas',
   logo_data TEXT,
+  logo_escala_web INTEGER NOT NULL DEFAULT 100 CHECK (logo_escala_web BETWEEN 50 AND 220),
+  logo_escala_pdf INTEGER NOT NULL DEFAULT 100 CHECK (logo_escala_pdf BETWEEN 50 AND 220),
   actualizado TEXT
 );
 

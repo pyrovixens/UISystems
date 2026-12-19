@@ -19,8 +19,8 @@ function normalizeLogoFile(file) {
       const img = new Image();
       img.onerror = () => reject(new Error('No se pudo procesar la imagen. Intente con formato PNG o JPG.'));
       img.onload = () => {
-        const maxW = 520;
-        const maxH = 220;
+        const maxW = 720;
+        const maxH = 320;
         const scale = Math.min(1, maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -100,6 +100,8 @@ export function EmpresaConfig() {
   const [nombre, setNombre] = useState(brand?.nombre || 'IUP Sistema');
   const [subtitulo, setSubtitulo] = useState(brand?.subtitulo || 'Sistema de Gestión de Posturas');
   const [logoData, setLogoData] = useState(brand?.logo_data || null);
+  const [escalaWeb, setEscalaWeb] = useState(Number(brand?.logo_escala_web) || 100);
+  const [escalaPdf, setEscalaPdf] = useState(Number(brand?.logo_escala_pdf) || 100);
   const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -109,6 +111,8 @@ export function EmpresaConfig() {
     setNombre(brand?.nombre || 'IUP Sistema');
     setSubtitulo(brand?.subtitulo || '');
     setLogoData(brand?.logo_data || null);
+    setEscalaWeb(Number(brand?.logo_escala_web) || 100);
+    setEscalaPdf(Number(brand?.logo_escala_pdf) || 100);
   }, [brand]);
 
   const handleFile = async (file) => {
@@ -141,6 +145,8 @@ export function EmpresaConfig() {
           nombre: nombre.trim(),
           subtitulo: subtitulo.trim() || null,
           logo_data: logoData,
+          logo_escala_web: escalaWeb,
+          logo_escala_pdf: escalaPdf,
         },
       });
       setBrand(updated);
@@ -154,7 +160,11 @@ export function EmpresaConfig() {
 
   const dirty = (nombre.trim() !== (brand?.nombre || ''))
     || ((subtitulo.trim() || null) !== (brand?.subtitulo || null))
-    || ((logoData || null) !== (brand?.logo_data || null));
+    || ((logoData || null) !== (brand?.logo_data || null))
+    || (Number(escalaWeb) !== (Number(brand?.logo_escala_web) || 100))
+    || (Number(escalaPdf) !== (Number(brand?.logo_escala_pdf) || 100));
+
+  const stepScale = (setter, delta) => setter((v) => Math.min(220, Math.max(50, Number(v) + delta)));
 
   return (
     <>
@@ -236,6 +246,61 @@ export function EmpresaConfig() {
             )}
           </div>
 
+          {logoData && (
+            <div className="logo-scale-box">
+              <div className="logo-scale-head">
+                <b>Ajuste de Tamaño (Escala)</b>
+                {(escalaWeb !== 100 || escalaPdf !== 100) && (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => { setEscalaWeb(100); setEscalaPdf(100); }}
+                  >
+                    Restablecer 100%
+                  </button>
+                )}
+              </div>
+
+              <div className="logo-scale-row">
+                <div className="logo-scale-meta">
+                  <span>Inicio e Interfaz</span>
+                  <span className="badge">{escalaWeb}%</span>
+                </div>
+                <div className="logo-scale-ctrl">
+                  <button type="button" className="btn sm" onClick={() => stepScale(setEscalaWeb, -10)} aria-label="Reducir tamaño en inicio">−</button>
+                  <input
+                    type="range"
+                    min="50"
+                    max="220"
+                    step="5"
+                    value={escalaWeb}
+                    onChange={(e) => setEscalaWeb(Number(e.target.value))}
+                  />
+                  <button type="button" className="btn sm" onClick={() => stepScale(setEscalaWeb, 10)} aria-label="Aumentar tamaño en inicio">+</button>
+                </div>
+              </div>
+
+              <div className="logo-scale-row">
+                <div className="logo-scale-meta">
+                  <span>Encabezado de PDFs</span>
+                  <span className="badge">{escalaPdf}%</span>
+                </div>
+                <div className="logo-scale-ctrl">
+                  <button type="button" className="btn sm" onClick={() => stepScale(setEscalaPdf, -10)} aria-label="Reducir tamaño en PDF">−</button>
+                  <input
+                    type="range"
+                    min="50"
+                    max="220"
+                    step="5"
+                    value={escalaPdf}
+                    onChange={(e) => setEscalaPdf(Number(e.target.value))}
+                  />
+                  <button type="button" className="btn sm" onClick={() => stepScale(setEscalaPdf, 10)} aria-label="Aumentar tamaño en PDF">+</button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="actions" style={{ marginTop: 12, justifyContent: 'space-between' }}>
             <div className="actions">
               <button type="button" className="btn sm" onClick={() => fileRef.current?.click()}>
@@ -261,20 +326,39 @@ export function EmpresaConfig() {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Vista Previa en Vivo</h3>
 
-          <div className="brand-preview-label">Pantalla de Inicio (Login)</div>
+          <div className="brand-preview-label">Pantalla de Inicio (Login · {escalaWeb}%)</div>
           <div className="brand-preview-login">
             <div className="brand-preview-emblem">
-              {logoData ? <img src={logoData} alt="Preview login" /> : <MiningIcon size={36} />}
+              {logoData ? (
+                <img
+                  src={logoData}
+                  alt="Preview login"
+                  style={{
+                    height: Math.round(52 * (escalaWeb / 100)),
+                    maxHeight: 120,
+                    maxWidth: Math.min(280, Math.round(180 * (escalaWeb / 100))),
+                  }}
+                />
+              ) : <MiningIcon size={36} />}
             </div>
             <div className="brand-preview-title">{nombre || 'IUP Sistema'}</div>
             {subtitulo && <div className="brand-preview-sub">{subtitulo}</div>}
           </div>
 
-          <div className="brand-preview-label" style={{ marginTop: 16 }}>Encabezado de Documentos PDF</div>
+          <div className="brand-preview-label" style={{ marginTop: 16 }}>Encabezado de Documentos PDF ({escalaPdf}%)</div>
           <div className="brand-preview-pdf">
             <div className="brand-preview-pdf-top">
               <div className="brand-preview-pdf-left">
-                {logoData && <img src={logoData} alt="Preview PDF" />}
+                {logoData && (
+                  <img
+                    src={logoData}
+                    alt="Preview PDF"
+                    style={{
+                      height: Math.round(28 * (escalaPdf / 100)),
+                      maxWidth: Math.round(88 * (escalaPdf / 100)),
+                    }}
+                  />
+                )}
                 <span>{nombre || 'IUP Sistema'}</span>
               </div>
               <span className="brand-preview-pdf-date">Emitido: {new Date().toLocaleDateString('es-CL')}</span>

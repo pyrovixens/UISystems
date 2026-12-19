@@ -4,6 +4,8 @@ const DEFAULT_BRAND = {
   nombre: 'IUP Sistema',
   subtitulo: 'Sistema de Gestión de Posturas',
   logo_data: null,
+  logo_escala_web: 100,
+  logo_escala_pdf: 100,
   actualizado: null,
 };
 
@@ -53,16 +55,20 @@ export function BrandProvider({ children }) {
 
 export const useBrand = () => useContext(BrandCtx);
 
-/** Muestra el logo subido por la empresa o, si no hay logo, el ícono por defecto del sistema. */
-export function BrandLogo({ size = 28, maxWidth = null, className = '' }) {
+/** Muestra el logo subido por la empresa (respetando su escala) o el ícono por defecto. */
+export function BrandLogo({ size = 28, maxWidth = null, maxScale = 2.2, scaleOverride = null, className = '' }) {
   const { brand } = useBrand();
   if (brand?.logo_data) {
+    const rawScale = Number(scaleOverride ?? brand?.logo_escala_web) || 100;
+    const factor = Math.min(maxScale, Math.max(0.5, rawScale / 100));
+    const h = Math.round(size * factor);
+    const mw = Math.round((maxWidth || size * 3.4) * factor);
     return (
       <img
         src={brand.logo_data}
         alt={brand.nombre || 'Logo de empresa'}
         className={`brand-custom-logo${className ? ` ${className}` : ''}`}
-        style={{ height: size, maxWidth: maxWidth || Math.round(size * 3.4) }}
+        style={{ height: h, maxWidth: mw }}
       />
     );
   }

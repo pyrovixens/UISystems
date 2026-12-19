@@ -2545,9 +2545,10 @@ button.stat {
   gap: 0.35rem;
 }
 .brand-preview-emblem img {
-  max-width: 170px;
-  max-height: 52px;
+  display: block;
+  width: auto;
   object-fit: contain;
+  transition: height 0.12s ease, max-width 0.12s ease;
 }
 .brand-preview-title {
   font-size: 1.08rem;
@@ -2581,9 +2582,58 @@ button.stat {
   color: #374151;
 }
 .brand-preview-pdf-left img {
-  max-width: 78px;
-  max-height: 28px;
+  display: block;
+  width: auto;
   object-fit: contain;
+  transition: height 0.12s ease, max-width 0.12s ease;
+}
+.logo-scale-box {
+  margin-top: 12px;
+  padding: 0.75rem 0.9rem;
+  background: var(--panel-2);
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.logo-scale-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+.logo-scale-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.logo-scale-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--texto-2);
+}
+.logo-scale-ctrl {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.logo-scale-ctrl input[type="range"] {
+  flex: 1;
+  min-height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--rojo);
+  cursor: pointer;
+}
+.logo-scale-ctrl button {
+  min-width: 2rem;
+  padding: 0.2rem 0.45rem;
+  font-weight: 700;
 }
 .brand-preview-pdf-date {
   font-size: 0.72rem;

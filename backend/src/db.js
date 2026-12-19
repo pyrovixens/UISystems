@@ -487,6 +487,8 @@ CREATE TABLE IF NOT EXISTS empresa_config (
   nombre TEXT NOT NULL DEFAULT 'IUP Sistema',
   subtitulo TEXT DEFAULT 'Sistema de Gestión de Posturas',
   logo_data TEXT,
+  logo_escala_web INTEGER NOT NULL DEFAULT 100,
+  logo_escala_pdf INTEGER NOT NULL DEFAULT 100,
   actualizado TEXT
 );
 `;
@@ -518,7 +520,7 @@ async function runInitDb() {
       await db.get('SELECT id FROM epp_cuadratura_detalle LIMIT 1');
       await db.get('SELECT id, observacion_revision, comentario_personal FROM epp_entregas LIMIT 1');
       await db.get('SELECT id FROM epp_entrega_items LIMIT 1');
-      await db.get('SELECT id FROM empresa_config LIMIT 1');
+      await db.get('SELECT id, logo_escala_web, logo_escala_pdf FROM empresa_config LIMIT 1');
       schemaReady = true;
     } catch {
       schemaReady = false;
@@ -545,6 +547,8 @@ async function runInitDb() {
       await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS fecha_revision TEXT;');
       await db.exec('ALTER TABLE epp_entregas ADD COLUMN IF NOT EXISTS comentario_personal TEXT;');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_epp_entregas_revisado ON epp_entregas(revisado_por);');
+      await db.exec('ALTER TABLE empresa_config ADD COLUMN IF NOT EXISTS logo_escala_web INTEGER NOT NULL DEFAULT 100;');
+      await db.exec('ALTER TABLE empresa_config ADD COLUMN IF NOT EXISTS logo_escala_pdf INTEGER NOT NULL DEFAULT 100;');
       await db.exec('CREATE TABLE IF NOT EXISTS prenda_tipos (id BIGSERIAL PRIMARY KEY, nombre TEXT NOT NULL, parent_id BIGINT REFERENCES prenda_tipos(id) ON DELETE CASCADE, orden INTEGER DEFAULT 0);');
       await db.exec('CREATE INDEX IF NOT EXISTS idx_prenda_tipos_parent ON prenda_tipos(parent_id);');
       await db.exec('ALTER TABLE prenda_tipos ENABLE ROW LEVEL SECURITY;');
@@ -582,6 +586,8 @@ async function runInitDb() {
     addCol('epp_entregas', 'revisado_nombre', 'TEXT');
     addCol('epp_entregas', 'fecha_revision', 'TEXT');
     addCol('epp_entregas', 'comentario_personal', 'TEXT');
+    addCol('empresa_config', 'logo_escala_web', 'INTEGER NOT NULL DEFAULT 100');
+    addCol('empresa_config', 'logo_escala_pdf', 'INTEGER NOT NULL DEFAULT 100');
     if (addedGlobal) {
       sqliteDb.exec(`UPDATE roles SET acceso_global = 1 WHERE sistema = 1 OR id IN (SELECT rol_id FROM permisos WHERE modulo = 'revisiones' AND modificar = 1)`);
     }
