@@ -5,6 +5,7 @@ import { Badge, formatLabel } from '../components/ui.jsx';
 import { Icon } from '../components/icons.jsx';
 import { NuevaFallaModal, GestionarFallaModal, NuevoChequeoModal, VerChequeoModal } from '../components/modals.jsx';
 import { ExcelImportModal } from '../components/excelModal.jsx';
+import { AsignarCodigoModal } from './inventario.jsx';
 import { useAuth } from '../auth.jsx';
 
 export function UnidadFicha() {
@@ -19,6 +20,7 @@ export function UnidadFicha() {
   const [nuevoChequeo, setNuevoChequeo] = useState(null);
   const [verChequeo, setVerChequeo] = useState(null);
   const [impExcel, setImpExcel] = useState(false);
+  const [codigoTarget, setCodigoTarget] = useState(null);
 
   const load = useCallback((silent = false) => {
     api(`/unidades/${id}/ficha`, { silent }).then((r) => { setData(r); setErr(''); }).catch((e) => { if (!silent) setErr(e.message); });
@@ -141,7 +143,20 @@ export function UnidadFicha() {
               <tbody>
                 {inventario.map((it) => (
                   <tr key={it.id}>
-                    <td data-label={lbl('implemento', 'Implemento')}><b>{it.implemento}</b></td>
+                    <td data-label={lbl('implemento', 'Implemento')}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <b>{it.implemento}</b>
+                        {!it.implemento_codigo && (
+                          can('implementos', 'modificar')
+                            ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }}
+                                title="Haz clic para asignar el código del implemento"
+                                onClick={() => setCodigoTarget({ implementoId: it.implemento_id, nombre: it.implemento, codigoActual: '' })}>
+                                Sin código · + Asignar
+                              </button>
+                            : <span className="badge b-media">Sin código</span>
+                        )}
+                      </span>
+                    </td>
                     <td data-label={lbl('categoria', 'Categoría')}>{formatLabel(it.categoria)}</td>
                     <td data-label={lbl('cantidad_esperada', 'Esperado')}>{it.cantidad_esperada}</td>
                     <td data-label={lbl('cantidad_actual', 'Actual')}>{it.cantidad_actual}</td>
@@ -271,6 +286,15 @@ export function UnidadFicha() {
       )}
       {verChequeo && <VerChequeoModal c={verChequeo} onClose={() => setVerChequeo(null)} />}
       {impExcel && <ExcelImportModal tipo="inventario" initialUnidadId={u.id} onClose={() => setImpExcel(false)} onDone={load} />}
+      {codigoTarget && (
+        <AsignarCodigoModal
+          implementoId={codigoTarget.implementoId}
+          nombre={codigoTarget.nombre}
+          codigoActual={codigoTarget.codigoActual}
+          onClose={() => setCodigoTarget(null)}
+          onSaved={load}
+        />
+      )}
     </>
   );
 }

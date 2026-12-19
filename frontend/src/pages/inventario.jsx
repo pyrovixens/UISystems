@@ -324,6 +324,59 @@ function TrasladoMasivoModal({ selectedRows, cajonerasSugeridas, onClose, onDone
   );
 }
 
+export function AsignarCodigoModal({ implementoId, nombre, codigoActual = '', onClose, onSaved }) {
+  const { toast } = useUi();
+  const [codigo, setCodigo] = useState(codigoActual || '');
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  const submit = async (e) => {
+    e.preventDefault();
+    const val = codigo.trim();
+    if (!val) return setErr('Ingrese el código del implemento.');
+    setSaving(true);
+    setErr('');
+    try {
+      const res = await api(`/implementos/${implementoId}/codigo`, { method: 'PATCH', body: { codigo: val } });
+      toast.success(`Código "${res.codigo}" asignado a ${res.nombre}`);
+      window.dispatchEvent(new CustomEvent('postura:inventario-changed'));
+      onSaved?.(res);
+      onClose();
+    } catch (ex) {
+      setErr(ex.message);
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal title="Asignar Código de Implemento" onClose={onClose}
+      footer={(close) => <>
+        <button type="button" className="btn" onClick={() => close()}>Cancelar</button>
+        <button type="submit" form="asignar-codigo-form" className="btn primary" disabled={saving}>
+          {saving ? 'Guardando…' : 'Guardar Código'}
+        </button>
+      </>}>
+      <form id="asignar-codigo-form" onSubmit={submit}>
+        {err && <div className="error">{err}</div>}
+        <div className="info-banner" style={{ marginBottom: 12 }}>
+          Implemento: <b>{nombre}</b>
+        </div>
+        <div>
+          <label>Código de implemento *</label>
+          <input
+            autoFocus
+            required
+            value={codigo}
+            onChange={(e) => setCodigo(e.target.value)}
+            placeholder="Ej: H-105, E-204, C-012…"
+          />
+          <small className="muted">Este código quedará vinculado al implemento en el inventario general y en todas las unidades donde figure.</small>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function InventarioBoard({ ambito, title, defaults }) {
   const isInv = ambito === 'inventario';
   const { can, user } = useAuth();
@@ -345,6 +398,7 @@ function InventarioBoard({ ambito, title, defaults }) {
   const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
 
   const [edit, setEdit] = useState(null);
+  const [codigoTarget, setCodigoTarget] = useState(null);
   const [showConfig, setShowConfig] = useState(false);
   const [impExcel, setImpExcel] = useState(false);
   const [fallaItem, setFallaItem] = useState(null);
@@ -363,8 +417,10 @@ function InventarioBoard({ ambito, title, defaults }) {
     ubicacion: searchParams.get('ubicacion') || '',
     descuadrados: searchParams.get('descuadrados') || '',
     por_vencer: searchParams.get('por_vencer') || '',
+    sin_codigo: searchParams.get('sin_codigo') || '',
   } : {
     categoria: searchParams.get('categoria') || '',
+    sin_codigo: searchParams.get('sin_codigo') || '',
   };
   const fvKey = JSON.stringify(fv);
 
@@ -444,13 +500,19 @@ function InventarioBoard({ ambito, title, defaults }) {
   };
 
   const quickCounts = useMemo(() => {
-    if (!isInv) return null;
+    if (!isInv) {
+      return {
+        total: rows.length,
+        sin_codigo: rows.filter((r) => !r.codigo || !String(r.codigo).trim()).length,
+      };
+    }
     const hoyPlus30 = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
     return {
       total: rows.length,
       descuadrados: rows.filter((r) => r.diferencia !== 0).length,
       por_vencer: rows.filter((r) => r.fecha_vencimiento && r.fecha_vencimiento <= hoyPlus30).length,
       alertas: rows.filter((r) => r.estado === 'danado' || r.estado === 'faltante').length,
+      sin_codigo: rows.filter((r) => !r.implemento_codigo || !String(r.implemento_codigo).trim()).length,
     };
   }, [isInv, rows]);
 
@@ -564,7 +626,36 @@ function InventarioBoard({ ambito, title, defaults }) {
     }
     if (isInv && c.clave === 'estado') return <Badge v={r.estado} />;
     if (isInv && c.clave === 'fecha_vencimiento' && !v) return <span className="muted">No aplica</span>;
-    if (c.clave === 'implemento' || c.clave === 'nombre') return <b>{v || '-'}</b>;
+    if (!isInv && c.clave === 'codigo') {
+      if (v) return v;
+      return (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span className="badge b-media">Sin código</span>
+          {can('implementos', 'modificar') && (
+            <button type="button" className="btn sm" onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.id, nombre: r.nombre, codigoActual: '' }); }}>
+              + Ingresar
+            </button>
+          )}
+        </span>
+      );
+    }
+    if (isInv && c.clave === 'implemento') {
+      return (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <b>{v || '-'}</b>
+          {!r.implemento_codigo && (
+            can('implementos', 'modificar')
+              ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }}
+                  title="Haz clic para asignar el código del implemento"
+                  onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.implemento_id, nombre: r.implemento, codigoActual: '' }); }}>
+                  Sin código · + Asignar
+                </button>
+              : <span className="badge b-media">Sin código</span>
+          )}
+        </span>
+      );
+    }
+    if (c.clave === 'nombre') return <b>{v || '-'}</b>;
     return formatPlainVal(v, c);
   };
 
@@ -590,10 +681,10 @@ function InventarioBoard({ ambito, title, defaults }) {
 
   const exportPath = isInv
     ? `/inventario/exportar${searchParams.toString() ? '?' + searchParams.toString() : ''}`
-    : `/implementos/exportar${fv.categoria ? '?categoria=' + encodeURIComponent(fv.categoria) : ''}`;
+    : `/implementos/exportar${searchParams.toString() ? '?' + searchParams.toString() : ''}`;
   const pdfPath = isInv
     ? `/inventario${searchParams.toString() ? '?' + searchParams.toString() : ''}`
-    : `/implementos${fv.categoria ? '?categoria=' + encodeURIComponent(fv.categoria) : ''}`;
+    : `/implementos${searchParams.toString() ? '?' + searchParams.toString() : ''}`;
 
   const groupableOptions = isInv
     ? [
@@ -631,11 +722,11 @@ function InventarioBoard({ ambito, title, defaults }) {
 
       {err && <div className="error">{err}</div>}
 
-      {/* Accesos rápidos de estado (solo en Inventario por unidad) */}
+      {/* Accesos rápidos de estado */}
       {isInv && quickCounts && (
         <div className="quick-strip">
-          <button type="button" className={`quick-chip${!fv.descuadrados && !fv.por_vencer && !fv.estado ? ' active' : ''}`}
-            onClick={() => { const n = new URLSearchParams(searchParams); n.delete('descuadrados'); n.delete('por_vencer'); n.delete('estado'); setSearchParams(n, { replace: true }); }}>
+          <button type="button" className={`quick-chip${!fv.descuadrados && !fv.por_vencer && !fv.estado && !fv.sin_codigo ? ' active' : ''}`}
+            onClick={() => { const n = new URLSearchParams(searchParams); n.delete('descuadrados'); n.delete('por_vencer'); n.delete('estado'); n.delete('sin_codigo'); setSearchParams(n, { replace: true }); }}>
             Todos <b>{quickCounts.total}</b>
           </button>
           <button type="button" className={`quick-chip${fv.descuadrados === '1' ? ' active' : ''}`}
@@ -646,6 +737,12 @@ function InventarioBoard({ ambito, title, defaults }) {
             onClick={() => setFilter('por_vencer', fv.por_vencer === '1' ? '' : '1')}>
             Por vencer (30d) <b style={{ color: quickCounts.por_vencer ? 'var(--ambar)' : undefined }}>{quickCounts.por_vencer}</b>
           </button>
+          {(quickCounts.sin_codigo > 0 || fv.sin_codigo === '1') && (
+            <button type="button" className={`quick-chip${fv.sin_codigo === '1' ? ' active' : ''}`}
+              onClick={() => setFilter('sin_codigo', fv.sin_codigo === '1' ? '' : '1')}>
+              Sin código <b style={{ color: quickCounts.sin_codigo ? 'var(--ambar)' : undefined }}>{quickCounts.sin_codigo}</b>
+            </button>
+          )}
           <button type="button" className={`quick-chip${fv.estado === 'danado' ? ' active' : ''}`}
             onClick={() => setFilter('estado', fv.estado === 'danado' ? '' : 'danado')}>
             Dañados
@@ -660,6 +757,18 @@ function InventarioBoard({ ambito, title, defaults }) {
               else { setSortBy('ubicacion'); setSortDir('asc'); setGroupBy('ubicacion'); }
             }}>
             <Icon name="box" size={13} /> Por {labelOf('ubicacion', 'Cajonera')}
+          </button>
+        </div>
+      )}
+      {!isInv && quickCounts && (quickCounts.sin_codigo > 0 || fv.sin_codigo === '1') && (
+        <div className="quick-strip">
+          <button type="button" className={`quick-chip${!fv.sin_codigo ? ' active' : ''}`}
+            onClick={() => setFilter('sin_codigo', '')}>
+            Todos <b>{quickCounts.total}</b>
+          </button>
+          <button type="button" className={`quick-chip${fv.sin_codigo === '1' ? ' active' : ''}`}
+            onClick={() => setFilter('sin_codigo', fv.sin_codigo === '1' ? '' : '1')}>
+            Sin código <b style={{ color: 'var(--ambar)' }}>{quickCounts.sin_codigo}</b>
           </button>
         </div>
       )}
@@ -802,8 +911,8 @@ function InventarioBoard({ ambito, title, defaults }) {
                         <div className="tile-title" title={isInv ? r.implemento : r.nombre}>{isInv ? r.implemento : r.nombre}</div>
                         <div className="tile-sub">
                           {isInv
-                            ? <>{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad} · {r.categoria}</>
-                            : <>{r.codigo ? `${r.codigo} · ` : ''}{r.categoria}</>}
+                            ? <>{can('unidades') ? <Link to={`/unidades/${r.unidad_id}`} className="link-primary">{r.unidad}</Link> : r.unidad} · {formatLabel(r.categoria)}{!r.implemento_codigo && <> · {can('implementos', 'modificar') ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.implemento_id, nombre: r.implemento, codigoActual: '' }); }}>Sin código · + Asignar</button> : <span className="badge b-media">Sin código</span>}</>}</>
+                            : <>{r.codigo ? `${r.codigo} · ` : ''}{formatLabel(r.categoria)}</>}
                         </div>
                       </div>
                       {isInv && <Badge v={r.estado} />}
@@ -850,6 +959,22 @@ function InventarioBoard({ ambito, title, defaults }) {
                           </span>
                         </div>
                         <div className="ext-summary">
+                          {isInv && !r.implemento_codigo && (
+                            can('implementos', 'modificar')
+                              ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }}
+                                  onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.implemento_id, nombre: r.implemento, codigoActual: '' }); }}>
+                                  Sin código · + Asignar
+                                </button>
+                              : <span className="badge b-media">Sin código</span>
+                          )}
+                          {!isInv && !r.codigo && (
+                            can('implementos', 'modificar')
+                              ? <button type="button" className="badge b-media" style={{ border: 'none', cursor: 'pointer' }}
+                                  onClick={(e) => { e.stopPropagation(); setCodigoTarget({ implementoId: r.id, nombre: r.nombre, codigoActual: '' }); }}>
+                                  Sin código · + Asignar
+                                </button>
+                              : <span className="badge b-media">Sin código</span>
+                          )}
                           {isInv && (
                             <>
                               <span className="badge">
@@ -896,6 +1021,15 @@ function InventarioBoard({ ambito, title, defaults }) {
           initial={edit}
           onSave={saveRecord}
           onClose={() => setEdit(null)}
+        />
+      )}
+      {codigoTarget && (
+        <AsignarCodigoModal
+          implementoId={codigoTarget.implementoId}
+          nombre={codigoTarget.nombre}
+          codigoActual={codigoTarget.codigoActual}
+          onClose={() => setCodigoTarget(null)}
+          onSaved={() => loadRows()}
         />
       )}
       {showConfig && (

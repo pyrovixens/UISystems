@@ -66,6 +66,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
       if (r.actualizados) parts.push(`${r.actualizados} actualizados`);
       if (r.implementos_creados) parts.push(`${r.implementos_creados} implementos nuevos`);
       if (r.unidades_creadas) parts.push(`${r.unidades_creadas} unidades nuevas`);
+      if (r.sin_codigo) parts.push(`${r.sin_codigo} sin código (ingresar después)`);
       if (r.errores) parts.push(`${r.errores} filas con error omitidas`);
       if (tipo === 'inventario') notifyRevisionesChanged();
       toast.success(`Importación completada${tipo === 'inventario' ? ' y escalada a Supervisor' : ''}: ${parts.join(', ') || 'sin cambios'}.`, 6500);
@@ -89,7 +90,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
         </button>
       </>}>
       <div className="info-banner" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-        <span>Sube un archivo <b>.xlsx</b> o <b>.csv</b> para cargar o actualizar muchos registros de una vez. Puedes descargar la plantilla lista para completar.</span>
+        <span>Sube un archivo <b>.xlsx</b> o <b>.csv</b> para cargar o actualizar registros de una vez. El <b>código de implemento es opcional</b>: si viene vacío podrás ingresarlo después sin generar error.</span>
         <button type="button" className="btn sm" onClick={() => downloadExcel(`/${tipo}/plantilla`, `plantilla-${tipo}.xlsx`)}>
           <Icon name="download" size={14} /> Descargar Plantilla .xlsx
         </button>
@@ -161,6 +162,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
             <span className="badge b-actualizar">Actualizar: {r.a_actualizar}</span>
             {r.nuevos_implementos > 0 && <span className="badge b-media">+{r.nuevos_implementos} implemento(s) al inventario general</span>}
             {r.nuevas_unidades > 0 && <span className="badge b-media">+{r.nuevas_unidades} unidad(es) nuevas</span>}
+            {r.sin_codigo > 0 && <span className="badge b-media">Sin código: {r.sin_codigo} (ingresar después)</span>}
             {r.errores > 0 && <span className="badge b-error">Errores: {r.errores}</span>}
           </div>
 
@@ -168,7 +170,7 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
             <table className="responsive">
               <thead>
                 {tipo === 'inventario'
-                  ? <tr><th>Fila</th><th>Acción</th><th>Unidad</th><th>Implemento</th><th>Esp. / Act.</th><th>Estado</th><th>Detalle</th></tr>
+                  ? <tr><th>Fila</th><th>Acción</th><th>Unidad</th><th>Código</th><th>Implemento</th><th>Esp. / Act.</th><th>Estado</th><th>Detalle</th></tr>
                   : <tr><th>Fila</th><th>Acción</th><th>Código</th><th>Nombre</th><th>Categoría</th><th>Vida útil</th><th>Detalle</th></tr>}
               </thead>
               <tbody>
@@ -179,20 +181,31 @@ export function ExcelImportModal({ tipo = 'inventario', initialUnidadId = '', on
                     {tipo === 'inventario' ? (
                       <>
                         <td data-label="Unidad">{f.unidad_label}{f.unidad_nueva_key ? <span className="muted"> (nueva)</span> : null}</td>
+                        <td data-label="Código">
+                          {f.implemento_codigo
+                            ? f.implemento_codigo
+                            : (f.codigo_pendiente ? <span className="badge b-media">Pendiente</span> : '-')}
+                        </td>
                         <td data-label="Implemento">{f.implemento_label}{f.implemento_nuevo_key ? <span className="muted"> (nuevo)</span> : null}</td>
                         <td data-label="Esp. / Act.">{f.cantidad_esperada} / {f.cantidad_actual}</td>
                         <td data-label="Estado"><Badge v={f.estado} /></td>
                       </>
                     ) : (
                       <>
-                        <td data-label="Código">{f.codigo || '-'}</td>
+                        <td data-label="Código">
+                          {f.codigo
+                            ? f.codigo
+                            : (f.codigo_pendiente ? <span className="badge b-media">Pendiente</span> : '-')}
+                        </td>
                         <td data-label="Nombre">{f.nombre}</td>
                         <td data-label="Categoría">{formatLabel(f.categoria)}</td>
                         <td data-label="Vida útil">{f.vida_util_meses ?? '-'}</td>
                       </>
                     )}
                     <td data-label="Detalle" style={{ color: f.accion === 'error' ? '#b91c1c' : undefined }}>
-                      {f.motivo || (f.ubicacion || f.numero_serie || f.fecha_vencimiento ? [f.numero_serie, f.fecha_vencimiento, f.ubicacion].filter(Boolean).join(' · ') : 'Listo')}
+                      {f.motivo || (f.ubicacion || f.numero_serie || f.fecha_vencimiento
+                        ? [f.numero_serie, f.fecha_vencimiento, f.ubicacion].filter(Boolean).join(' · ')
+                        : (f.codigo_pendiente ? 'Listo (código pendiente)' : 'Listo'))}
                     </td>
                   </tr>
                 ))}

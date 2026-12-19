@@ -29,6 +29,9 @@ export const RESOURCES = {
     list: 'SELECT i.* FROM implementos i',
     order: 'i.nombre',
     filters: { categoria: 'i.categoria' },
+    extraWhere: (query, where) => {
+      if (query.sin_codigo === '1') where.push("(i.codigo IS NULL OR TRIM(i.codigo) = '')");
+    },
   },
   inventario: {
     alias: 'inv',
@@ -47,6 +50,7 @@ export const RESOURCES = {
         where.push('inv.fecha_vencimiento IS NOT NULL AND inv.fecha_vencimiento <= ?');
         params.push(todayDate(30));
       }
+      if (query.sin_codigo === '1') where.push("(i.codigo IS NULL OR TRIM(i.codigo) = '')");
     },
   },
   personal: {

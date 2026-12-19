@@ -917,6 +917,33 @@ export function createApp() {
     }));
   }
 
+  // ---------- Asignar o completar código de implemento (incluso después de importar Excel) ----------
+  api.patch('/implementos/:id/codigo', can('implementos', 'modificar'), wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) throw fail(400, 'Identificador de implemento inválido');
+    const imp = await db.get('SELECT id, codigo, nombre FROM implementos WHERE id = ?', id);
+    if (!imp) throw fail(404, 'Implemento no encontrado');
+
+    const raw = req.body?.codigo;
+    const codigo = raw == null ? null : (String(raw).trim() || null);
+    if (scopeCuartel(req.user)) {
+      // Roles restringidos a cuartel solo pueden completar un código pendiente (sin sobrescribir uno ya asignado)
+      if (imp.codigo && String(imp.codigo).trim()) {
+        throw fail(403, 'Este implemento ya tiene un código asignado. Solo roles globales pueden modificar códigos existentes.');
+      }
+      if (!codigo) throw fail(400, 'Ingrese un código válido para el implemento.');
+    }
+
+    if (codigo) {
+      const dup = await db.get('SELECT id, nombre FROM implementos WHERE LOWER(TRIM(codigo)) = LOWER(?) AND id != ?', codigo, id);
+      if (dup) throw fail(409, `El código "${codigo}" ya está asignado a "${dup.nombre}"`);
+    }
+
+    await db.run('UPDATE implementos SET codigo = ? WHERE id = ?', codigo, id);
+    await audit(req.user, 'modificar', 'implementos', id, { codigo_anterior: imp.codigo || null, codigo });
+    res.json({ ok: true, id, nombre: imp.nombre, codigo });
+  }));
+
   // ---------- Traslado masivo de inventario (cajonera / unidad / cuartel) ----------
   api.post('/inventario/traslado', can('inventario', 'modificar'), wrap(async (req, res) => {
     const ids = Array.isArray(req.body.ids) ? [...new Set(req.body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
@@ -1838,10 +1865,12 @@ export function createApp() {
   }));
   excel.get('/implementos/exportar', can('implementos', 'leer'), wrap(async (req, res) => {
     assertGlobalAccess(req.user);
-    const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
+    const where = []; const params = [];
+    if (req.query.categoria) { where.push('i.categoria = ?'); params.push(req.query.categoria); }
+    RESOURCES.implementos.extraWhere?.(req.query, where, params);
     const rows = await db.all(
-      `${RESOURCES.implementos.list} ${where} ORDER BY ${RESOURCES.implementos.order}`,
-      ...(req.query.categoria ? [req.query.categoria] : []),
+      `${RESOURCES.implementos.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${RESOURCES.implementos.order}`,
+      ...params,
     );
     const stamp = todayDate(0);
     sendXlsx(res, `implementos-${stamp}.xlsx`, await buildImplementosExcel(rows));
@@ -1949,10 +1978,12 @@ export function createApp() {
 
   pdf.get('/implementos', wrap(async (req, res) => {
     assertGlobalAccess(req.user);
-    const where = req.query.categoria ? 'WHERE i.categoria = ?' : '';
+    const where = []; const params = [];
+    if (req.query.categoria) { where.push('i.categoria = ?'); params.push(req.query.categoria); }
+    RESOURCES.implementos.extraWhere?.(req.query, where, params);
     const items = await db.all(
-      `${RESOURCES.implementos.list} ${where} ORDER BY i.categoria, i.nombre`,
-      ...(req.query.categoria ? [req.query.categoria] : []),
+      `${RESOURCES.implementos.list} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY i.categoria, i.nombre`,
+      ...params,
     );
     const campos = await db.all('SELECT * FROM inventario_campos WHERE ambito = ? ORDER BY orden ASC, id ASC', 'implementos');
     const lbl = (k, fb) => campos.find((c) => c.clave === k)?.etiqueta || fb;

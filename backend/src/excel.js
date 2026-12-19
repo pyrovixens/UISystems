@@ -15,6 +15,17 @@ const normText = (s) => String(s ?? '')
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().trim();
 
+const EMPTY_CODE_TOKENS = new Set([
+  '', '-', '--', '---', '—', '–', 's/c', 's/n', 'n/a', 'na',
+  'sin codigo', 'pendiente', 'ninguno', 'ninguna', 'null', 'none',
+]);
+
+const cleanCodigo = (raw) => {
+  const s = String(raw ?? '').trim();
+  if (!s || EMPTY_CODE_TOKENS.has(normText(s))) return null;
+  return s;
+};
+
 const cellVal = (v) => {
   if (v == null) return '';
   if (v instanceof Date) return v;
@@ -219,7 +230,7 @@ export async function buildInventarioExcel(rows, { plantilla = false } = {}) {
     });
     ws.addRow({
       unidad_codigo: u0.codigo || '', unidad_nombre: u0.nombre,
-      implemento_codigo: 'E-900', implemento_nombre: 'Linterna táctica LED', categoria: 'epp',
+      implemento_codigo: '', implemento_nombre: 'Linterna táctica LED', categoria: 'epp',
       cantidad_esperada: 4, cantidad_actual: 4, estado: 'bueno',
       numero_serie: 'LT-001', fecha_vencimiento: '2028-06-30', ubicacion: 'Cabina',
     });
@@ -307,14 +318,21 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
 
   const nuevasUnidadesMap = new Map();
   const nuevosImplementosMap = new Map();
+  const nuevosImpByNom = new Map();
+  const nuevosImpByCod = new Map();
+  const codigosActualizarMap = new Map(); // implemento.id -> nuevo codigo cuando estaba sin codigo
+  const codigosAsignadosSet = new Set();
   const filas = [];
 
   for (const r of rawRows) {
     const errores = [];
-    const uCod = String(pickAlias(r, ['unidad_codigo', 'cod_unidad', 'codigo_unidad'])).trim();
+    const uCod = cleanCodigo(pickAlias(r, ['unidad_codigo', 'cod_unidad', 'codigo_unidad']));
     const uNom = String(pickAlias(r, ['unidad_nombre', 'unidad', 'nombre_unidad', 'vehiculo', 'carro', 'oficina'])).trim();
-    const iCod = String(pickAlias(r, ['implemento_codigo', 'cod_implemento', 'codigo_implemento', 'codigo', 'sku'])).trim();
-    const iNom = String(pickAlias(r, ['implemento_nombre', 'implemento', 'nombre_implemento', 'nombre', 'item', 'articulo', 'equipo', 'descripcion'])).trim();
+    const iCod = cleanCodigo(pickAlias(r, ['implemento_codigo', 'cod_implemento', 'codigo_implemento', 'codigo', 'cod', 'sku']));
+    const iNom = String(pickAlias(r, [
+      'implemento_nombre', 'implemento', 'nombre_implemento', 'nombre', 'item',
+      'articulo', 'equipo', 'producto', 'material', 'elemento', 'herramienta', 'insumo', 'descripcion',
+    ])).trim();
     const catRaw = pickAlias(r, ['categoria', 'tipo', 'rubro']);
     const espRaw = pickAlias(r, ['cantidad_esperada', 'esperada', 'esperado', 'cant_esperada', 'dotacion', 'objetivo']);
     const actRaw = pickAlias(r, ['cantidad_actual', 'actual', 'cantidad', 'cant_actual', 'stock', 'existencia', 'cant']);
@@ -339,17 +357,43 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
       }
     }
 
-    // Resolver implemento
+    // Resolver implemento (el código es opcional: si viene vacío o genérico se crea/importa sin código para ingresarlo después)
     const implemento = (iCod && iByCod.get(normText(iCod))) || (iNom && iByNom.get(normText(iNom))) || null;
     const categoria = parseCategoria(catRaw, implemento?.categoria || 'herramienta');
     let impNuevoKey = null;
     let impNuevoData = null;
+    let impCodigoEfectivo = implemento ? (implemento.codigo || codigosActualizarMap.get(implemento.id) || null) : iCod;
+    let codigoParaAsignar = null;
+    if (implemento && !implemento.codigo && iCod && userPerms.implementos?.modificar) {
+      const codKey = normText(iCod);
+      const conflictDb = iByCod.get(codKey);
+      const conflictNew = nuevosImpByCod.get(codKey);
+      if (!conflictDb && !conflictNew && (!codigosAsignadosSet.has(codKey) || codigosActualizarMap.get(implemento.id) === iCod)) {
+        codigoParaAsignar = iCod;
+        impCodigoEfectivo = iCod;
+      }
+    }
     if (!implemento) {
       if (!iNom && !iCod) {
-        errores.push('Falta nombre o código del implemento');
+        errores.push('Falta nombre del implemento');
       } else if (crearImplementos && iNom) {
-        impNuevoKey = normText(iCod || iNom);
-        impNuevoData = { key: impNuevoKey, codigo: iCod || null, nombre: iNom, categoria };
+        const nomKey = normText(iNom);
+        const codKey = iCod ? normText(iCod) : null;
+        const existingQueuedByCod = codKey ? nuevosImpByCod.get(codKey) : null;
+        const existingQueuedByNom = nuevosImpByNom.get(nomKey);
+        if (existingQueuedByCod && existingQueuedByCod.key !== (existingQueuedByNom?.key || `nom:${nomKey}`)) {
+          errores.push(`Código "${iCod}" duplicado en el archivo (ya asignado a "${existingQueuedByCod.nombre}")`);
+        } else if (existingQueuedByNom) {
+          impNuevoKey = existingQueuedByNom.key;
+          impNuevoData = existingQueuedByNom;
+          impCodigoEfectivo = existingQueuedByNom.codigo || iCod || null;
+        } else {
+          impNuevoKey = `nom:${nomKey}`;
+          impNuevoData = { key: impNuevoKey, codigo: iCod || null, nombre: iNom, categoria };
+          impCodigoEfectivo = iCod || null;
+        }
+      } else if (!iNom && iCod) {
+        errores.push(`Implemento con código "${iCod}" no existe en inventario general (agregue nombre para crearlo)`);
       } else {
         errores.push(`Implemento "${iNom || iCod}" no existe en inventario general`);
       }
@@ -382,7 +426,21 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
     // Solo registrar nuevas unidades/implementos si la fila completa es válida
     if (!errores.length) {
       if (unidadNuevaData && !nuevasUnidadesMap.has(unidadNuevaKey)) nuevasUnidadesMap.set(unidadNuevaKey, unidadNuevaData);
-      if (impNuevoData && !nuevosImplementosMap.has(impNuevoKey)) nuevosImplementosMap.set(impNuevoKey, impNuevoData);
+      if (implemento && codigoParaAsignar && !codigosActualizarMap.has(implemento.id)) {
+        codigosActualizarMap.set(implemento.id, codigoParaAsignar);
+        codigosAsignadosSet.add(normText(codigoParaAsignar));
+      }
+      if (impNuevoData) {
+        const prevQueued = nuevosImplementosMap.get(impNuevoKey);
+        if (!prevQueued) {
+          nuevosImplementosMap.set(impNuevoKey, impNuevoData);
+          nuevosImpByNom.set(normText(impNuevoData.nombre), impNuevoData);
+          if (impNuevoData.codigo) nuevosImpByCod.set(normText(impNuevoData.codigo), impNuevoData);
+        } else if (!prevQueued.codigo && iCod && !nuevosImpByCod.has(normText(iCod))) {
+          prevQueued.codigo = iCod;
+          nuevosImpByCod.set(normText(iCod), prevQueued);
+        }
+      }
     } else {
       unidadNuevaKey = null;
       impNuevoKey = null;
@@ -404,6 +462,8 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
       unidad_label: unidad ? unidad.nombre : (uNom || uCod || '-'),
       implemento_id: implemento?.id ?? null,
       implemento_nuevo_key: impNuevoKey,
+      implemento_codigo: impCodigoEfectivo || null,
+      codigo_pendiente: !errores.length && !impCodigoEfectivo,
       implemento_label: implemento ? implemento.nombre : (iNom || iCod || '-'),
       categoria,
       cantidad_esperada,
@@ -416,6 +476,18 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
     });
   }
 
+  // Sincronizar códigos efectivos si una fila posterior completó el código de un implemento nuevo o existente
+  for (const f of filas) {
+    if (f.implemento_nuevo_key && nuevosImplementosMap.has(f.implemento_nuevo_key)) {
+      const q = nuevosImplementosMap.get(f.implemento_nuevo_key);
+      f.implemento_codigo = q.codigo || null;
+      f.codigo_pendiente = f.accion !== 'error' && !q.codigo;
+    } else if (f.implemento_id && codigosActualizarMap.has(f.implemento_id)) {
+      f.implemento_codigo = codigosActualizarMap.get(f.implemento_id);
+      f.codigo_pendiente = false;
+    }
+  }
+
   const validas = filas.filter((f) => f.accion !== 'error');
   const resumen = {
     total: filas.length,
@@ -425,6 +497,7 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
     a_actualizar: filas.filter((f) => f.accion === 'actualizar').length,
     nuevos_implementos: nuevosImplementosMap.size,
     nuevas_unidades: nuevasUnidadesMap.size,
+    sin_codigo: validas.filter((f) => f.codigo_pendiente).length,
   };
 
   return {
@@ -432,6 +505,7 @@ export async function planInventarioImport(buffer, filename, opts = {}, userPerm
     filas,
     nuevas_unidades: [...nuevasUnidadesMap.values()],
     nuevos_implementos: [...nuevosImplementosMap.values()],
+    codigos_actualizar: [...codigosActualizarMap.entries()].map(([id, codigo]) => ({ id, codigo })),
   };
 }
 
@@ -442,14 +516,18 @@ export async function executeInventarioImport(plan, user) {
   const stats = await tx(async () => {
     const createdUnits = new Map();
     for (const u of plan.nuevas_unidades) {
-      const r = await db.run('INSERT INTO unidades (codigo, nombre, tipo, estado) VALUES (?, ?, ?, ?)', u.codigo, u.nombre, 'vehiculo', 'operativa');
+      const r = await db.run('INSERT INTO unidades (codigo, nombre, tipo, estado) VALUES (?, ?, ?, ?)', u.codigo || null, u.nombre, 'vehiculo', 'operativa');
       createdUnits.set(u.key, Number(r.lastInsertRowid));
     }
 
     const createdImps = new Map();
     for (const imp of plan.nuevos_implementos) {
-      const r = await db.run('INSERT INTO implementos (codigo, nombre, categoria) VALUES (?, ?, ?)', imp.codigo, imp.nombre, imp.categoria);
+      const r = await db.run('INSERT INTO implementos (codigo, nombre, categoria) VALUES (?, ?, ?)', imp.codigo || null, imp.nombre, imp.categoria);
       createdImps.set(imp.key, Number(r.lastInsertRowid));
+    }
+
+    for (const upd of (plan.codigos_actualizar || [])) {
+      await db.run("UPDATE implementos SET codigo = ? WHERE id = ? AND (codigo IS NULL OR TRIM(codigo) = '')", upd.codigo, upd.id);
     }
 
     let creados = 0;
@@ -522,6 +600,7 @@ export async function executeInventarioImport(plan, user) {
     actualizados: stats.actualizados,
     implementos_creados: stats.implementos_creados,
     unidades_creadas: stats.unidades_creadas,
+    sin_codigo: plan.resumen.sin_codigo || 0,
     errores: stats.errores,
     revision_id,
   };
@@ -545,7 +624,7 @@ export async function buildImplementosExcel(rows, { plantilla = false } = {}) {
 
   if (plantilla) {
     ws.addRow({ codigo: 'H-101', nombre: 'Llave de copla', categoria: 'herramienta', vida_util_meses: 60, descripcion: 'Acero forjado' });
-    ws.addRow({ codigo: 'E-102', nombre: 'Guantes de rescate', categoria: 'epp', vida_util_meses: 24, descripcion: 'Certificados EN 388' });
+    ws.addRow({ codigo: '', nombre: 'Guantes de rescate', categoria: 'epp', vida_util_meses: 24, descripcion: 'Código opcional (puedes ingresarlo después)' });
   } else {
     for (const r of rows) {
       ws.addRow({
@@ -576,8 +655,11 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
   const filas = [];
   for (const r of rawRows) {
     const errores = [];
-    const codigo = String(pickAlias(r, ['codigo', 'cod', 'sku', 'implemento_codigo'])).trim() || null;
-    const nombre = String(pickAlias(r, ['nombre', 'implemento', 'implemento_nombre', 'item', 'articulo'])).trim();
+    const codigo = cleanCodigo(pickAlias(r, ['codigo', 'cod', 'sku', 'implemento_codigo', 'cod_implemento', 'codigo_implemento']));
+    const nombre = String(pickAlias(r, [
+      'nombre', 'implemento', 'implemento_nombre', 'item', 'articulo',
+      'equipo', 'producto', 'material', 'elemento', 'herramienta', 'insumo',
+    ])).trim();
     const categoria = parseCategoria(pickAlias(r, ['categoria', 'tipo', 'rubro']), 'herramienta');
     const vida = parseIntOpt(pickAlias(r, ['vida_util_meses', 'vida_util', 'meses']));
     const descripcion = String(pickAlias(r, ['descripcion', 'detalle', 'observacion'])).trim() || null;
@@ -591,8 +673,12 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
 
     let accion = 'crear';
     let existing_id = null;
-    const match = (codigo && byCod.get(normText(codigo))) || (nombre && byNom.get(normText(nombre))) || null;
-    if (!errores.length && match) {
+    const matchByCod = codigo ? byCod.get(normText(codigo)) : null;
+    const matchByNom = nombre ? byNom.get(normText(nombre)) : null;
+    const match = matchByCod || matchByNom || null;
+    if (!errores.length && matchByNom && matchByCod && matchByCod.id !== matchByNom.id) {
+      errores.push(`Código "${codigo}" ya pertenece a "${matchByCod.nombre}"`);
+    } else if (!errores.length && match) {
       if (modo === 'actualizar') {
         if (puedeModificar) { accion = 'actualizar'; existing_id = match.id; }
         else errores.push('Ya existe y no tiene permiso para modificar');
@@ -601,12 +687,14 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
       }
     }
 
+    const codigoEfectivo = codigo || match?.codigo || null;
     filas.push({
       fila: r.__row,
       accion: errores.length ? 'error' : accion,
       motivo: errores.join('; '),
       existing_id,
-      codigo,
+      codigo: codigoEfectivo,
+      codigo_pendiente: !errores.length && !codigoEfectivo,
       nombre: nombre || '-',
       categoria,
       vida_util_meses: vida.ok ? vida.value : null,
@@ -622,6 +710,7 @@ export async function planImplementosImport(buffer, filename, opts = {}, userPer
       errores: filas.length - validas.length,
       a_crear: filas.filter((f) => f.accion === 'crear').length,
       a_actualizar: filas.filter((f) => f.accion === 'actualizar').length,
+      sin_codigo: validas.filter((f) => f.codigo_pendiente).length,
     },
     filas,
   };
@@ -635,17 +724,18 @@ export async function executeImplementosImport(plan, user) {
     let creados = 0;
     let actualizados = 0;
     for (const f of validas) {
+      const cod = f.codigo || null;
       if (f.accion === 'actualizar' && f.existing_id) {
         await db.run('UPDATE implementos SET codigo = COALESCE(?, codigo), nombre = ?, categoria = ?, vida_util_meses = ?, descripcion = ? WHERE id = ?',
-          f.codigo, f.nombre, f.categoria, f.vida_util_meses, f.descripcion, f.existing_id);
+          cod, f.nombre, f.categoria, f.vida_util_meses, f.descripcion, f.existing_id);
         actualizados++;
       } else {
         await db.run('INSERT INTO implementos (codigo, nombre, categoria, vida_util_meses, descripcion) VALUES (?,?,?,?,?)',
-          f.codigo, f.nombre, f.categoria, f.vida_util_meses, f.descripcion);
+          cod, f.nombre, f.categoria, f.vida_util_meses, f.descripcion);
         creados++;
       }
     }
-    return { creados, actualizados, errores: plan.resumen.errores };
+    return { creados, actualizados, sin_codigo: plan.resumen.sin_codigo || 0, errores: plan.resumen.errores };
   });
 
   await audit(user, 'importar_excel', 'implementos', null, stats);

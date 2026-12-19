@@ -908,4 +908,98 @@ test('flujo completo', async (t) => {
     assert.equal(rPdf.status, 200, p);
     assert.equal(Buffer.from(rPdf.data).subarray(0, 4).toString(), '%PDF', p);
   }
+
+  // ---------- Importación Excel/CSV SIN código de implemento (ingresar después sin generar error) ----------
+  // 1) Inventario por unidad sin columna de código y con valores vacíos/placeholder ("-", "S/C")
+  const csvInvSinCod = [
+    'implemento_codigo;implemento_nombre;categoria;cantidad_esperada;cantidad_actual;estado;ubicacion',
+    ';Foco Portátil Sin Código;herramienta;3;3;bueno;Cajonera 4',
+    '-;Cono Reflectante 70 cm;otro;6;6;nuevo;Cajonera 4',
+    'S/C;Cuerda Rescate 30m;epp;2;2;bueno;Cabina',
+  ].join('\n');
+
+  const prevSinCod = await fetch(`${base}/excel/inventario/preview?filename=sin-codigo.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvInvSinCod,
+  });
+  assert.equal(prevSinCod.status, 200);
+  const prevSinCodData = await prevSinCod.json();
+  assert.equal(prevSinCodData.resumen.errores, 0);
+  assert.equal(prevSinCodData.resumen.validas, 3);
+  assert.equal(prevSinCodData.resumen.sin_codigo, 3);
+  assert.ok(prevSinCodData.filas.every((f) => f.codigo_pendiente === true && f.implemento_codigo === null));
+
+  const impSinCod = await fetch(`${base}/excel/inventario/importar?filename=sin-codigo.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvInvSinCod,
+  });
+  assert.equal(impSinCod.status, 201);
+  const impSinCodData = await impSinCod.json();
+  assert.equal(impSinCodData.errores, 0);
+  assert.equal(impSinCodData.creados, 3);
+  assert.equal(impSinCodData.sin_codigo, 3);
+
+  // 2) Inventario General (implementos) con múltiples filas sin código o con placeholders ("-", "N/A", "Pendiente")
+  const csvImpSinCod = [
+    'codigo;nombre;categoria;vida_util_meses',
+    ';Bomba Sumergible Auxiliar;herramienta;48',
+    '-;Escalera Telescópica 6m;herramienta;60',
+    'N/A;Camilla Plegable Aluminio;medico;36',
+    'Pendiente;Megáfono 30W;comunicaciones;24',
+  ].join('\n');
+  const impGenRes = await fetch(`${base}/excel/implementos/importar?filename=imp-sin-codigo.csv`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvImpSinCod,
+  });
+  assert.equal(impGenRes.status, 201);
+  const impGenData = await impGenRes.json();
+  assert.equal(impGenData.errores, 0);
+  assert.equal(impGenData.creados, 4);
+  assert.equal(impGenData.sin_codigo, 4);
+
+  // 3) Filtro ?sin_codigo=1 en implementos e inventario
+  const sinCodImps = (await call('/implementos?sin_codigo=1', { token: freshToken })).data;
+  const focoImp = sinCodImps.find((i) => i.nombre === 'Foco Portátil Sin Código');
+  const conoImp = sinCodImps.find((i) => i.nombre === 'Cono Reflectante 70 cm');
+  assert.ok(focoImp && focoImp.codigo === null);
+  assert.ok(conoImp && conoImp.codigo === null);
+  assert.ok(sinCodImps.some((i) => i.nombre === 'Bomba Sumergible Auxiliar' && i.codigo === null));
+  const sinCodInv = (await call(`/inventario?unidad_id=${b1.id}&sin_codigo=1`, { token: freshToken })).data;
+  assert.ok(sinCodInv.some((r) => r.implemento === 'Foco Portátil Sin Código'));
+
+  // 4) Ingresar código después mediante PATCH /api/implementos/:id/codigo
+  const setCodOk = await call(`/implementos/${focoImp.id}/codigo`, {
+    method: 'PATCH', token: freshToken,
+    body: { codigo: 'H-777' },
+  });
+  assert.equal(setCodOk.status, 200);
+  assert.equal(setCodOk.data.codigo, 'H-777');
+
+  // Rechaza código duplicado con 409 claro
+  const setCodDup = await call(`/implementos/${conoImp.id}/codigo`, {
+    method: 'PATCH', token: freshToken,
+    body: { codigo: 'H-777' },
+  });
+  assert.equal(setCodDup.status, 409);
+
+  // Ya no aparece en ?sin_codigo=1 tras asignar el código
+  const sinCodAfter = (await call('/implementos?sin_codigo=1', { token: freshToken })).data;
+  assert.ok(!sinCodAfter.some((i) => i.id === focoImp.id));
+
+  // 5) Re-importar Excel ahora con código completado para un implemento que estaba sin código
+  const csvReimpConCod = [
+    'implemento_codigo;implemento_nombre;categoria;cantidad_esperada;cantidad_actual;estado;ubicacion',
+    'O-888;Cono Reflectante 70 cm;otro;6;6;nuevo;Cajonera 4',
+  ].join('\n');
+  const reimpRes = await fetch(`${base}/excel/inventario/importar?filename=con-codigo.csv&unidad_id=${b1.id}&crear_implementos=1`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${freshToken}`, 'Content-Type': 'text/csv' },
+    body: csvReimpConCod,
+  });
+  assert.equal(reimpRes.status, 201);
+  const conoAfter = (await call(`/implementos/${conoImp.id}`, { token: freshToken })).data;
+  assert.equal(conoAfter.codigo, 'O-888');
 });
